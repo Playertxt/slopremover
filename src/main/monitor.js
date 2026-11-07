@@ -3,7 +3,8 @@
 
 const METRICS = ['cpu', 'mem', 'io', 'net'];
 
-function appKeyOf(p) { return String(p.name || '').toLowerCase(); }
+// Processes of one app share a key. Linux sets appName when a helper's process name differs from its program.
+function appKeyOf(p) { return String(p.appName || p.name || '').toLowerCase(); }
 
 class Ring {
   constructor(cap, first) {
@@ -99,7 +100,7 @@ class Monitor {
       const a = apps.get(proc.app) || { cpu: 0, mem: 0, io: 0, net: 0 };
       a.cpu += cpu; a.mem += Math.max(0, p.mem || 0); a.io += ioRate; a.net += net ? net.in + net.out : 0;
       apps.set(proc.app, a);
-      if (!this.appNames.has(proc.app)) this.appNames.set(proc.app, p.name);
+      if (!this.appNames.has(proc.app)) this.appNames.set(proc.app, p.appName || p.name);
 
       if (!first && !prev) this.log('start', { pid: p.pid, name: p.name, k });
     }

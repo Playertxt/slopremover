@@ -85,6 +85,8 @@ const notifyThrottle = new Map();
 const hostnames = new Map();
 let selfPids = new Set();
 let pendingRecovery = null;
+let resolvePlatformReady;
+const platformReady = new Promise((r) => { resolvePlatformReady = r; });
 
 // ------------------------------------------------------------------ helpers
 const lc = (s) => String(s || '').toLowerCase();
@@ -94,7 +96,7 @@ function prettyName(p) {
   const desc = d && d.desc;
   if (desc && desc.length > 1 && !/^(n\/a|-)$/i.test(desc)) return desc;
   if (d && d.product && d.product.length > 1 && !/operating system/i.test(d.product)) return d.product;
-  const base = String(p.name || '').replace(/\.exe$/i, '');
+  const base = String(p.appName || p.name || '').replace(/\.exe$/i, '');
   return base ? base.charAt(0).toUpperCase() + base.slice(1) : '?';
 }
 
@@ -102,7 +104,7 @@ function protection(p) {
   const n = lc(p.name);
   if (p.self) return 'self';
   if (sets.blocked.has(n) || p.pid === 4 || p.pid === 0 || p.kernel) return 'blocked';
-  if (sets.risky.has(n) || (!p.user && process.platform === 'win32')) return 'risky';
+  if (sets.risky.has(n) || !p.user) return 'risky';
   return '';
 }
 
@@ -161,17 +163,25 @@ function refreshDisks() {
 let describing = false;
 async function describeNew() {
   if (describing || !snap || !platform.caps.describe) return;
-  const todo = [...new Set(snap.procs.map((p) => lc(p.exe)).filter((e) => e && !store.describe[e]))].slice(0, 120);
+  // Original spelling: Linux paths are case-sensitive (the cache key is lower-case).
+  const todo = [...new Map(snap.procs.filter((p) => p.exe && !store.describe[lc(p.exe)]).map((p) => [lc(p.exe), p.exe])).values()].slice(0, 120);
   if (!todo.length) return;
   describing = true;
   try {
     const items = await platform.describe(todo);
-    for (const it of items) store.describe[lc(it.path)] = { desc: it.desc, company: it.company, product: it.product, version: it.version };
-    for (const e of todo) if (!store.describe[e]) store.describe[e] = { desc: '', company: '' };
+    for (const it of items) storeDescription(it);
+    for (const e of todo) if (!store.describe[lc(e)]) store.describe[lc(e)] = { desc: '', company: '' };
     namesDirty = true;
     saveStore();
   } catch (e) { dbg('describe failed', e.message); }
   describing = false;
+}
+
+function storeDescription(it) {
+  const d = { desc: it.desc, company: it.company, product: it.product, version: it.version };
+  if (it.about) d.about = it.about;
+  if (it.icon) d.icon = it.icon;
+  store.describe[lc(it.path)] = d;
 }
 
 function rebuildNames() {
@@ -187,10 +197,31 @@ async function iconFor(exe) {
   const key = lc(exe);
   if (icons.has(key)) return icons.get(key);
   let url = null;
-  try {
-    const img = await app.getFileIcon(exe, { size: 'normal' });
-    if (img && !img.isEmpty()) url = img.toDataURL();
-  } catch (_) { /* no icon */ }
+  // Linux: the icon named in the app's .desktop file (Electron only has generic file-type icons there).
+  if (process.platform === 'linux' && !store.describe[key]) {
+    try {
+      const [it] = await platform.describe([exe]);
+      if (it) { storeDescription(it); namesDirty = true; }
+    } catch (_) { /* ignore */ }
+  }
+  const file = platform.iconFile ? platform.iconFile(exe, store.describe[key]) : '';
+  if (file) {
+    try {
+      if (/\.svg$/i.test(file)) {
+        const svg = fs.readFileSync(file);
+        if (svg.length < 400000) url = 'data:image/svg+xml;base64,' + svg.toString('base64');
+      } else {
+        const img = nativeImage.createFromPath(file);
+        if (!img.isEmpty()) url = img.resize({ width: 32, height: 32, quality: 'best' }).toDataURL();
+      }
+    } catch (_) { /* fall back */ }
+  }
+  if (!url && process.platform !== 'linux') {
+    try {
+      const img = await app.getFileIcon(exe, { size: 'normal' });
+      if (img && !img.isEmpty()) url = img.toDataURL();
+    } catch (_) { /* no icon */ }
+  }
   icons.set(key, url);
   return url;
 }
@@ -202,7 +233,7 @@ async function tick() {
   try {
     const s = await platform.sample();
     // Pick up connection counters every tick when we can measure per-app speed.
-    if (s.admin || currentView === 'network') {
+    if (s.admin || platform.caps.perAppNet === true || currentView === 'network') {
       try {
         const c = await platform.connections();
         lastConns = { t: Date.now(), conns: c.conns, admin: c.admin };
@@ -654,7 +685,33 @@ function restartAsAdmin() {
     });
     return { ok: true };
   }
-  return { ok: false, reason: 'On Linux, start Lookout with sudo (for example: sudo -E lookout --no-sandbox).' };
+  const cmd = linuxCommand(true);
+  clipboard.writeText(cmd);
+  return { ok: false, reason: `Quit Lookout, then run this in a terminal (it's on your clipboard): ${cmd}` };
+}
+
+// How Lookout was started, as a shell command (AppImage, installed package or source checkout).
+function linuxCommand(asRoot, forDesktopFile) {
+  // .desktop Exec= lines only understand double quotes.
+  const q = forDesktopFile
+    ? (a) => (/^[\w@+=:,./-]+$/.test(a) ? a : '"' + a.replace(/(["`$\\])/g, '\\$1') + '"')
+    : (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'");
+  const exe = process.env.APPIMAGE || process.execPath;
+  const args = app.isPackaged ? [] : [app.getAppPath()];
+  return [asRoot ? 'sudo -E' : '', q(exe), ...args.map(q), asRoot ? '--no-sandbox' : ''].filter(Boolean).join(' ');
+}
+
+// Linux has no login-item API: write (or remove) an XDG autostart entry.
+function setLinuxAutostart(on) {
+  const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart');
+  const file = path.join(dir, 'lookout.desktop');
+  try {
+    if (!on) { if (fs.existsSync(file)) fs.unlinkSync(file); return true; }
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, ['[Desktop Entry]', 'Type=Application', 'Name=Lookout', 'Comment=Task manager that explains what is slowing your PC down',
+      `Exec=${linuxCommand(false, true)} --hidden`, 'Icon=lookout', 'Terminal=false', 'X-GNOME-Autostart-enabled=true', ''].join('\n'));
+    return true;
+  } catch (e) { dbg('autostart failed', e.message); return false; }
 }
 
 // ------------------------------------------------------------------ IPC
@@ -665,7 +722,8 @@ function handle(channel, fn) {
 }
 
 function registerIpc() {
-  handle('init', () => ({
+  handle('init', async () => ({
+    ...(process.platform === 'linux' ? await platformReady : {}),
     platform: process.platform, caps: platform.caps, settings: store.settings, rules: store.rules, recent: store.recent,
     focus: focusSummary(), focusPrefs: store.focusPrefs, names: Object.fromEntries(names), version: app.getVersion(),
     view: flagValue('view') || ''
@@ -723,7 +781,7 @@ function registerIpc() {
     for (const c of lastConns.conns) if (c.pid === p.pid) conns++;
     return {
       ok: true, pid: p.pid, k: p.k, name: p.name, display: names.get(p.app) || prettyName(p), exe: d.exe || p.exe, cmd: d.cmd || null, cwd: d.cwd || null,
-      about: known.about(p.name), desc: info.desc || '', company: info.company || '', version: info.version || '',
+      about: known.about(p.name) || info.about || '', desc: info.desc || '', company: info.company || '', version: info.version || '',
       parent: parent ? { pid: parent.pid, k: parent.k, name: parent.name } : (p.ppid ? { pid: p.ppid, name: '(ended)' } : null),
       children, conns: lastConns.t ? conns : null, series: monitor.procSeries(p.k, 600), prot: protection(p), noPause: !canPause(p)
     };
@@ -734,7 +792,7 @@ function registerIpc() {
     if (!procs.length) return { ok: false, reason: 'That app has closed.' };
     const p = procs.find((x) => x.exe) || procs[0];
     const info = store.describe[lc(p.exe)] || {};
-    return { ok: true, app: key, display: names.get(key) || prettyName(p), name: p.name, exe: p.exe, about: known.about(p.name), desc: info.desc || '', company: info.company || '',
+    return { ok: true, app: key, display: names.get(key) || prettyName(p), name: p.name, exe: p.exe, about: known.about(p.name) || info.about || '', desc: info.desc || '', company: info.company || '',
       version: info.version || '', count: procs.length, series: monitor.appSeries(key, 600), prot: procs.some((x) => protection(x) === 'blocked') ? 'blocked' : procs.some((x) => protection(x)) ? 'risky' : '' };
   });
 
@@ -848,6 +906,9 @@ function registerIpc() {
     if ('startWithOS' in patch && process.platform === 'win32') {
       app.setLoginItemSettings({ openAtLogin: !!patch.startWithOS, args: ['--hidden'] });
     }
+    if ('startWithOS' in patch && process.platform === 'linux' && !setLinuxAutostart(!!patch.startWithOS)) {
+      store.settings.startWithOS = false;
+    }
     if ('theme' in patch) nativeTheme.themeSource = store.settings.theme === 'system' ? 'system' : store.settings.theme;
     saveStore();
     send('settings', store.settings);
@@ -876,6 +937,7 @@ app.whenReady().then(async () => {
   createWindow(!flag('hidden'));
   createTray();
   const ok = await platform.init(app.getPath('userData'));
+  resolvePlatformReady({});
   dbg('platform ready', ok);
   if (platform.setScreens) {
     const upd = () => platform.setScreens(screen.getAllDisplays().map((d) => d.bounds));

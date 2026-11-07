@@ -59,7 +59,7 @@ function diagnose(ctx) {
   const memHogs = [...byApp].filter(([k]) => !skip(k)).sort((a, b) => b[1].mem - a[1].mem);
   if (memPct >= 85) {
     out.push({ id: 'mem-high', sev: memPct >= 93 ? 'bad' : 'warn', title: `Memory is almost full (${Math.round(memPct)}% used)`,
-      detail: `${fmtBytes(snap.memTotal - snap.memUsed)} free of ${fmtBytes(snap.memTotal)}. Windows starts using the much slower disk when memory runs out. Biggest: ` +
+      detail: `${fmtBytes(snap.memTotal - snap.memUsed)} free of ${fmtBytes(snap.memTotal)}. When memory runs out, your PC starts using the much slower disk instead. Biggest: ` +
         memHogs.slice(0, 3).map(([k, a]) => `${name(k)} ${fmtBytes(a.mem)}`).join(', ') + '.',
       app: memHogs.length ? memHogs[0][0] : null, actions: ['end'] });
   }
@@ -96,7 +96,7 @@ function diagnose(ctx) {
       detail: 'If your internet feels slow, this is why.', app: netHog[0], actions: ['pause', 'end'] });
   } else if (snap.rxRate + snap.txRate >= 3 * 2 ** 20) {
     out.push({ id: 'net-total', sev: 'info', title: `Your network is busy (${fmtBytes(snap.rxRate)}/s down, ${fmtBytes(snap.txRate)}/s up)`,
-      detail: snap.admin ? 'No single app stands out.' : 'Open Network to see which apps have connections. Restart as administrator to see the speed of each app.', actions: ['network'] });
+      detail: snap.admin || snap.netPerApp ? 'No single app stands out.' : 'Open Network to see which apps have connections. Restart as administrator to see the speed of each app.', actions: ['network'] });
   }
 
   // Disks

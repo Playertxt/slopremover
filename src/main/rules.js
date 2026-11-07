@@ -55,7 +55,7 @@ class RuleEngine {
     const apps = new Map();
     for (const p of snap.procs) {
       if (p.self) continue;
-      const a = apps.get(p.app) || { key: p.app, name: p.name, cpu: 0, mem: 0, hung: false, procs: [] };
+      const a = apps.get(p.app) || { key: p.app, name: p.appName || p.name, cpu: 0, mem: 0, hung: false, procs: [] };
       a.cpu += p.cpu; a.mem += Math.max(0, p.mem || 0); a.hung = a.hung || p.hung; a.procs.push(p);
       apps.set(p.app, a);
     }

@@ -1,9 +1,12 @@
 'use strict';
-// Linux backend: /proc for processes, connections and open files; wmctrl / xdotool / xprop for windows.
+// Linux backend: /proc for processes, connections and open files; `ss` for per-app TCP traffic; .desktop files for app
+// names and icons; KWin (KDE, Wayland or X11) or wmctrl / xdotool / xprop (other X11 desktops) for windows.
 const { execFile, spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { KWinWindows } = require('./kwin');
+const { DesktopIndex } = require('./desktop');
 
 const CLK_TCK = 100;
 const LEVEL_NICE = { idle: 19, below: 10, normal: 0, above: -5, high: -10 };
@@ -120,6 +123,37 @@ function parseWmctrl(out) {
   return wins;
 }
 
+// Interpreters and runtimes: a script's own name is more useful than the program running it.
+const RUNTIME = /^(ba|da|z|k|c|tc|fi)?sh$|^(python|perl|ruby|node|nodejs|java|lua|php|wine|electron|bwrap|qemu)/i;
+
+// The kernel cuts process names to 15 characters, and some apps rename their helper processes ("Isolated Web Co" is
+// Firefox). Returns the full name, plus the app it belongs to when that differs.
+function fullNames(comm, exe, argv0) {
+  const exeBase = exe ? path.basename(exe) : '';
+  const argBase = argv0 ? path.basename(argv0) : '';
+  let name = comm;
+  if (comm.length >= 15) {
+    if (exeBase.startsWith(comm)) name = exeBase;
+    else if (argBase.startsWith(comm)) name = argBase;
+  }
+  let app = '';
+  if (exeBase && exeBase !== name && !RUNTIME.test(exeBase) && !name.toLowerCase().startsWith(exeBase.toLowerCase())) app = exeBase;
+  return { name, app };
+}
+
+// `ss -tinHOe`: one line per TCP socket with its inode and byte counters.
+function parseSs(out) {
+  const map = new Map();
+  for (const line of String(out || '').split('\n')) {
+    const ino = line.match(/\bino:(\d+)/);
+    if (!ino || ino[1] === '0') continue;
+    const rx = line.match(/\bbytes_received:(\d+)/);
+    const tx = line.match(/\bbytes_acked:(\d+)/) || line.match(/\bbytes_sent:(\d+)/);
+    map.set(ino[1], { in: rx ? +rx[1] : 0, out: tx ? Math.max(0, +tx[1] - 1) : 0 });
+  }
+  return map;
+}
+
 function shellQuote(args) { return args.map((a) => /^[\w@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'").join(' '); }
 
 function run(cmd, args, timeout = 3000) {
@@ -129,6 +163,11 @@ function run(cmd, args, timeout = 3000) {
 }
 
 const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch (_) { return null; } };
+
+// The program's path. After a package update replaces a running program, the kernel adds " (deleted)".
+function readExe(pid) {
+  try { return fs.readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/, ''); } catch (_) { return ''; }
+}
 
 class LinuxPlatform {
   constructor() {
@@ -141,17 +180,39 @@ class LinuxPlatform {
     this.hidden = new Set();
     this.opacity = new Set();
     this.screens = [];
-    this.caps = { hung: false, perAppNet: false, fileLocks: true, opacity: true, describe: false };
+    this.caps = { hung: false, perAppNet: false, fileLocks: true, opacity: true, describe: true, windows: 'none' };
     this.btime = 0;
+    this.page = 4096;
     this.uid = typeof process.getuid === 'function' ? process.getuid() : -1;
+    this.kwin = null;
+    this.winCache = { t: 0, list: [] };
+    this.winBusy = null;
+    this.desktop = new DesktopIndex();
+    this.names = new Map();
   }
 
   async init() {
     const stat = read('/proc/stat') || '';
     const m = stat.match(/^btime\s+(\d+)/m);
     this.btime = m ? parseInt(m[1], 10) : Math.floor(Date.now() / 1000 - os.uptime());
-    this.hasWmctrl = !!(await run('which', ['wmctrl']));
-    this.hasXdotool = !!(await run('which', ['xdotool']));
+    const pg = await run('getconf', ['PAGESIZE']);
+    if (pg && +pg > 0) this.page = +pg;
+    const which = async (c) => !!(await run('which', [c]));
+    this.hasSs = await which('ss');
+    this.caps.perAppNet = this.hasSs;
+    const kwin = new KWinWindows();
+    if (await kwin.init()) {
+      this.kwin = kwin;
+      this.caps.windows = 'kwin';
+      this.caps.hung = true;
+    } else {
+      this.hasWmctrl = !!process.env.DISPLAY && await which('wmctrl');
+      this.hasXdotool = !!process.env.DISPLAY && await which('xdotool');
+      const wayland = process.env.XDG_SESSION_TYPE === 'wayland' || !!process.env.WAYLAND_DISPLAY;
+      this.caps.windows = this.hasWmctrl ? (wayland ? 'x11-only' : 'x11') : 'none';
+    }
+    this.caps.desktop = process.env.XDG_CURRENT_DESKTOP || '';
+    this.caps.session = process.env.XDG_SESSION_TYPE || '';
     return true;
   }
 
@@ -159,15 +220,32 @@ class LinuxPlatform {
   excludePids(pids) { pids.forEach((p) => this.excluded.add(p)); }
   setScreens(rects) { this.screens = rects; }
 
+  // Raw window list from KWin or wmctrl, cached for a couple of seconds (the sampler asks every tick).
+  async _rawWindows(maxAge) {
+    if (Date.now() - this.winCache.t < maxAge) return this.winCache.list;
+    if (!this.winBusy) {
+      this.winBusy = (async () => {
+        let list = [];
+        try {
+          if (this.kwin) list = (await this.kwin.list()) || [];
+          else if (this.hasWmctrl) list = parseWmctrl((await run('wmctrl', ['-lpG'])) || '').filter((w) => w.desk !== -1);
+        } catch (_) { list = this.winCache.list; }
+        this.winCache = { t: Date.now(), list };
+        this.winBusy = null;
+        return list;
+      })();
+    }
+    return this.winBusy;
+  }
+
   async _windowsByPid() {
     const map = new Map();
-    if (!this.hasWmctrl) return map;
-    const out = await run('wmctrl', ['-lpG']);
-    if (!out) return map;
-    for (const w of parseWmctrl(out)) {
-      if (w.desk === -1) continue;
-      const e = map.get(w.pid) || { count: 0, title: w.title };
+    for (const w of await this._rawWindows(2500)) {
+      if (w.skipTaskbar && !this.hidden.has(w.id)) continue;
+      const e = map.get(w.pid) || { count: 0, title: w.title, hung: false };
       e.count++;
+      if (w.active || !e.title) e.title = w.title;
+      if (w.hung) e.hung = true;
       map.set(w.pid, e);
     }
     return map;
@@ -188,6 +266,7 @@ class LinuxPlatform {
     const wall = (now - this.prevWall) / 1000;
     const wins = await this._windowsByPid();
     const next = new Map();
+    const names = new Map();
     const procs = [];
     let entries = [];
     try { entries = fs.readdirSync('/proc'); } catch (_) { /* none */ }
@@ -200,7 +279,7 @@ class LinuxPlatform {
       const uidM = status.match(/^Uid:\s+(\d+)/m);
       const uid = uidM ? +uidM[1] : -1;
       const statm = (read(`/proc/${d}/statm`) || '').split(' ').map(Number);
-      const page = 4096;
+      const page = this.page;
       const ws = (statm[1] || st.rss || 0) * page;
       const priv = Math.max(0, ((statm[1] || 0) - (statm[2] || 0)) * page);
       const io = read(`/proc/${d}/io`);
@@ -210,10 +289,17 @@ class LinuxPlatform {
         ior = g('read_bytes'); iow = g('write_bytes'); iot = g('rchar') + g('wchar');
       }
       let exe = '';
-      try { exe = fs.readlinkSync(`/proc/${d}/exe`); } catch (_) { /* not ours */ }
+      exe = readExe(d);
       let handles = 0;
       try { handles = fs.readdirSync(`/proc/${d}/fd`).length; } catch (_) { /* not ours */ }
       const start = Math.round((this.btime + st.starttime / CLK_TCK) * 1000);
+      const nk = pid + ':' + st.starttime;
+      let nm = this.names.get(nk);
+      if (!nm || nm.exe !== exe) {
+        const argv0 = st.name.length >= 15 ? (read(`/proc/${d}/cmdline`) || '').split('\0')[0] : '';
+        nm = { exe, ...fullNames(st.name, exe, argv0) };
+      }
+      names.set(nk, nm);
       const ticks = st.utime + st.stime;
       const prev = this.prev.get(pid);
       let pcpu = 0;
@@ -221,13 +307,14 @@ class LinuxPlatform {
       next.set(pid, { start, ticks });
       const w = wins.get(pid);
       procs.push({
-        pid, ppid: st.ppid, name: st.name, exe, start, threads: st.threads, handles,
+        pid, ppid: st.ppid, name: nm.name, appName: nm.app || undefined, exe, start, threads: st.threads, handles,
         cpu: Math.round(pcpu * 100) / 100, mem: ws, priv, io: iot, ior, iow,
         priority: niceToLevel(st.nice), user: uid === this.uid, suspended: this.suspended.has(pid) || st.state === 'T',
-        self: this.excluded.has(pid), windows: w ? w.count : 0, hung: false, title: w ? w.title : null, kernel: st.ppid === 2 || pid === 2
+        self: this.excluded.has(pid), windows: w ? w.count : 0, hung: !!(w && w.hung), title: w ? w.title : null, kernel: st.ppid === 2 || pid === 2
       });
     }
     this.prev = next;
+    this.names = names;
     this.prevWall = now;
     for (const p of this.suspended) if (!next.has(p)) this.suspended.delete(p);
     return { t: now, cpus, cpu, rx: net.rx, tx: net.tx, admin: this.uid === 0, memTotal: mem.total || os.totalmem(), memUsed: (mem.total || os.totalmem()) - (mem.available || os.freemem()), procs };
@@ -254,20 +341,24 @@ class LinuxPlatform {
 
   async connections() {
     const owners = this._inodeOwners();
+    // Byte counters for every TCP socket (readable without root). UDP has no per-socket counters.
+    const bytes = this.hasSs ? parseSs(await run('ss', ['-tinHOe'], 4000)) : new Map();
     const conns = [];
     for (const proto of ['tcp', 'tcp6', 'udp', 'udp6']) {
       const t = read('/proc/net/' + proto);
       if (!t) continue;
       for (const c of parseNetTable(t, proto)) {
         const pid = owners.get(c.inode) || 0;
+        const b = bytes.get(c.inode);
         delete c.inode;
-        conns.push({ pid, ...c });
+        conns.push(b ? { pid, ...c, in: b.in, out: b.out } : { pid, ...c });
       }
     }
     return { admin: this.uid === 0, conns };
   }
 
-  async windows() {
+  async windows(includeInvisible) {
+    if (this.kwin) return this._kwinWindows(includeInvisible);
     const list = [];
     if (this.hasWmctrl) {
       const out = await run('wmctrl', ['-lpG']);
@@ -275,7 +366,7 @@ class LinuxPlatform {
         if (w.desk === -1) continue;
         const offscreen = this.screens.length > 0 && !this.screens.some((s) => w.x < s.x + s.width && w.x + w.w > s.x && w.y < s.y + s.height && w.y + w.h > s.y);
         let exe = '';
-        try { exe = fs.readlinkSync(`/proc/${w.pid}/exe`); } catch (_) { /* ignore */ }
+        exe = readExe(w.pid);
         list.push({ id: w.id, title: w.title, pid: w.pid, exe, cls: '', visible: true, ours: false, taskbar: true, appLike: true, minimized: false,
           maximized: false, topmost: false, hung: false, offscreen, alpha: this.opacity.has(w.id) ? 128 : 255, x: w.x, y: w.y, w: w.w, h: w.h });
       }
@@ -288,7 +379,51 @@ class LinuxPlatform {
     return { foreground: 0, windows: list };
   }
 
+  _offscreen(w) {
+    return this.screens.length > 0 && !this.screens.some((s) => w.x < s.x + s.width - 20 && w.x + w.w > s.x + 20 && w.y < s.y + s.height - 20 && w.y + w.h > s.y + 20);
+  }
+
+  async _kwinWindows(includeInvisible) {
+    const raw = await this._rawWindows(0);
+    const list = [];
+    for (const w of raw) {
+      const ours = this.hidden.has(w.id);
+      // Popups, tooltips and notifications that skip the taskbar only show up when asked for.
+      const appLike = w.normal || w.dialog;
+      if (!ours && !includeInvisible && !appLike && w.skipTaskbar) continue;
+      let exe = '';
+      exe = readExe(w.pid);
+      list.push({
+        id: w.id, title: ours && !w.title ? '(hidden by Lookout)' : w.title, pid: w.pid, exe, cls: w.cls, visible: !ours, ours,
+        taskbar: !w.skipTaskbar && appLike, appLike, minimized: w.minimized, maximized: w.max, topmost: w.keepAbove, hung: w.hung,
+        offscreen: !w.minimized && !w.full && this._offscreen(w), alpha: Math.round((w.opacity == null ? 1 : w.opacity) * 255),
+        x: w.x, y: w.y, w: w.w, h: w.h
+      });
+    }
+    for (const id of [...this.hidden]) if (!raw.some((w) => w.id === id)) this.hidden.delete(id);
+    const active = raw.find((w) => w.active);
+    return { foreground: active ? active.id : 0, windows: list };
+  }
+
+  async _kwinAction(id, action, arg) {
+    let rect = null;
+    if (action === 'bringback' && this.screens[0]) {
+      const s = this.screens[0];
+      rect = { x: s.x, y: s.y, w: s.width, h: s.height };
+    }
+    const r = await this.kwin.action(id, action, arg, rect);
+    if (r.ok) {
+      if (action === 'hide') this.hidden.add(id);
+      if (action === 'show' || action === 'bringback') { this.hidden.delete(id); this.opacity.delete(id); }
+      if (action === 'opacity') { if (arg >= 100) this.opacity.delete(id); else this.opacity.add(id); }
+      this.winCache.t = 0;
+    }
+    return r;
+  }
+
   async winAction(id, action, arg) {
+    if (this.kwin) return this._kwinAction(id, action, arg);
+    if (!this.hasWmctrl) return { ok: false, reason: this._noWindowsReason() };
     const hex = '0x' + Number(id).toString(16);
     const ok = (r) => ({ ok: r !== null });
     switch (action) {
@@ -327,7 +462,21 @@ class LinuxPlatform {
     return { ok: false, reason: 'Unknown action.' };
   }
 
+  _noWindowsReason() {
+    if (process.env.XDG_SESSION_TYPE === 'wayland' || process.env.WAYLAND_DISPLAY) return 'Window control on Wayland needs KDE Plasma. On other desktops, log in with an X11 session and install wmctrl and xdotool.';
+    return 'Install wmctrl, xdotool and xprop to control windows.';
+  }
+
   async unhideAll() {
+    if (this.kwin) {
+      let n = 0;
+      for (const id of [...this.hidden]) { if ((await this.kwin.action(id, 'show', -1)).ok) n++; }
+      for (const id of [...this.opacity]) await this.kwin.action(id, 'opacity', 100);
+      this.hidden.clear();
+      this.opacity.clear();
+      this.winCache.t = 0;
+      return { ok: true, shown: n };
+    }
     for (const id of this.hidden) { if (this.hasXdotool) await run('xdotool', ['windowmap', String(id)]); }
     for (const id of this.opacity) await run('xprop', ['-id', '0x' + id.toString(16), '-remove', '_NET_WM_WINDOW_OPACITY']);
     const n = this.hidden.size;
@@ -408,14 +557,24 @@ class LinuxPlatform {
   async details(pid) {
     const raw = read(`/proc/${pid}/cmdline`);
     let exe = '';
-    try { exe = fs.readlinkSync(`/proc/${pid}/exe`); } catch (_) { /* ignore */ }
+    exe = readExe(pid);
     let cwd = '';
     try { cwd = fs.readlinkSync(`/proc/${pid}/cwd`); } catch (_) { /* ignore */ }
     const args = raw ? raw.split('\0').filter((a, i, arr) => a || i < arr.length - 1) : null;
     return { pid, cmd: args && args.length ? shellQuote(args) : null, exe, cwd };
   }
 
-  async describe() { return []; }
+  // App names, descriptions and icons from the installed .desktop files.
+  async describe(paths) {
+    const out = [];
+    for (const p of paths) {
+      const e = this.desktop.lookup(p);
+      if (e) out.push({ path: p, desc: e.name, product: e.generic || '', company: '', version: '', about: e.comment || '', icon: e.icon || '' });
+    }
+    return out;
+  }
+
+  iconFile(exe, info) { return this.desktop.iconFile(info && info.icon); }
 
   async whoFile(target) {
     let real;
@@ -455,8 +614,9 @@ class LinuxPlatform {
 
   quit() {
     this.resumeAll();
-    this.unhideAll();
+    const done = this.unhideAll().catch(() => {});
+    if (this.kwin) done.then(() => this.kwin.close());
   }
 }
 
-module.exports = { LinuxPlatform, parseProcStat, parseCpuLine, parseNetDev, parseMeminfo, parseNetTable, parseWmctrl, niceToLevel, hexIp4, hexIp6, shellQuote, LEVEL_NICE };
+module.exports = { LinuxPlatform, fullNames, parseProcStat, parseCpuLine, parseNetDev, parseMeminfo, parseNetTable, parseWmctrl, parseSs, niceToLevel, hexIp4, hexIp6, shellQuote, LEVEL_NICE };

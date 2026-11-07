@@ -5,7 +5,10 @@
 const BLOCKED = {
   win32: ['system', 'secure system', 'registry', 'memory compression', 'smss.exe', 'csrss.exe', 'wininit.exe', 'winlogon.exe',
     'services.exe', 'lsass.exe', 'lsaiso.exe', 'system idle process', 'fontdrvhost.exe'],
-  linux: ['systemd', 'init', 'kthreadd', 'Xorg', 'Xwayland', 'gnome-shell', 'kwin_x11', 'kwin_wayland', 'mutter', 'gdm', 'sddm', 'lightdm']
+  linux: ['systemd', 'init', 'kthreadd', 'Xorg', 'Xwayland', 'gnome-shell', 'kwin_x11', 'kwin_wayland', 'kwin_wayland_wrapper', 'mutter', 'gdm',
+    'sddm', 'sddm-helper', 'lightdm', 'systemd-journald', 'systemd-logind', 'systemd-udevd', 'systemd-userdbd', 'dbus-broker-launch',
+    'startplasma-wayland', 'startplasma-x11', 'gnome-session-binary', 'gdm-wayland-session', 'gdm-x-session', 'sway', 'hyprland', 'weston',
+    'cosmic-comp', 'labwc', 'niri', 'Hyprland']
 };
 
 // Can be ended, but only after an extra warning.
@@ -14,14 +17,20 @@ const RISKY = {
     'sihost.exe', 'taskhostw.exe', 'runtimebroker.exe', 'shellexperiencehost.exe', 'startmenuexperiencehost.exe', 'textinputhost.exe',
     'lsm.exe', 'wudfhost.exe', 'dashost.exe', 'nvcontainer.exe', 'conhost.exe'],
   linux: ['dbus-daemon', 'dbus-broker', 'pipewire', 'pulseaudio', 'wireplumber', 'NetworkManager', 'plasmashell', 'xfwm4', 'xfce4-panel',
-    'polkitd', 'udisksd', 'gvfsd', 'Xorg', 'sshd']
+    'polkitd', 'udisksd', 'gvfsd', 'Xorg', 'sshd', 'pipewire-pulse', 'systemd-resolved', 'systemd-timesyncd', 'wpa_supplicant', 'iwd',
+    'bluetoothd', 'upowerd', 'power-profiles-daemon', 'xdg-desktop-portal', 'xdg-desktop-portal-kde', 'xdg-desktop-portal-gnome',
+    'xdg-desktop-portal-gtk', 'xdg-document-portal', 'xdg-permission-store', 'kded6', 'kded5', 'ksmserver', 'avahi-daemon', 'cupsd',
+    'polkit-kde-authentication-agent-1', 'at-spi-bus-launcher', 'at-spi2-registryd', 'rtkit-daemon', 'systemd-oomd', 'nvidia-persistenced']
 };
 
 // Pausing these would freeze the screen, input or the shell.
 const NO_PAUSE = {
   win32: ['dwm.exe', 'explorer.exe', 'svchost.exe', 'sihost.exe', 'ctfmon.exe', 'textinputhost.exe', 'shellexperiencehost.exe',
     'startmenuexperiencehost.exe', 'audiodg.exe', 'conhost.exe', 'searchhost.exe', 'lockapp.exe', 'logonui.exe', 'taskhostw.exe'],
-  linux: ['dbus-daemon', 'dbus-broker', 'pipewire', 'pulseaudio', 'wireplumber', 'plasmashell', 'xfwm4', 'Xorg', 'Xwayland', 'gnome-shell']
+  linux: ['dbus-daemon', 'dbus-broker', 'pipewire', 'pipewire-pulse', 'pulseaudio', 'wireplumber', 'plasmashell', 'xfwm4', 'Xorg', 'Xwayland',
+    'gnome-shell', 'kwin_wayland', 'kwin_x11', 'ksmserver', 'kded6', 'xdg-desktop-portal', 'xdg-desktop-portal-kde', 'xdg-desktop-portal-gnome',
+    'xdg-desktop-portal-gtk', 'at-spi-bus-launcher', 'at-spi2-registryd', 'ibus-daemon', 'fcitx5', 'xfce4-panel', 'xfdesktop', 'waybar',
+    'polkit-kde-authentication-agent-1', 'polkit-gnome-authentication-agent-1']
 };
 
 const ABOUT = {
@@ -82,18 +91,74 @@ const ABOUT = {
   'lsm.exe': 'Local Session Manager.',
   'robloxplayerbeta.exe': 'Roblox game client.',
   // Linux
-  'systemd': 'The first process: starts and supervises everything else.',
+  'systemd': 'The first process (PID 1) starts and supervises everything else. Each logged-in user also has their own systemd that manages their apps and services.',
   'kthreadd': 'Parent of all kernel threads.',
   'xorg': 'The X display server: draws the screen and handles input.',
-  'xwayland': 'Runs X11 apps on a Wayland desktop.',
+  'xwayland': 'Runs older X11 apps on a Wayland desktop. Busy when an X11 app (many games, Steam, some Electron apps) is drawing a lot.',
   'gnome-shell': 'The GNOME desktop itself: panels, windows and animations.',
-  'plasmashell': 'KDE Plasma desktop: panels, widgets and wallpaper.',
-  'pipewire': 'Audio and screen-sharing server.',
+  'plasmashell': 'KDE Plasma desktop: panels, widgets, the app launcher and wallpaper. Restarting it fixes a stuck panel.',
+  'kwin_wayland': 'KDE\'s window manager and compositor: draws every window on screen. High CPU usually means something is redrawing a lot.',
+  'kwin_x11': 'KDE\'s window manager on X11: moves windows and draws effects.',
+  'kwin_wayland_wrapper': 'Starts KDE\'s compositor and restarts it if it crashes.',
+  'ksmserver': 'KDE session manager: handles logging out and restoring apps at login.',
+  'kded6': 'KDE background services (network status, Bluetooth, display changes and more).',
+  'kded5': 'KDE background services (network status, Bluetooth, display changes and more).',
+  'startplasma-wayland': 'Starts the KDE Plasma session. Ending it logs you out.',
+  'startplasma-x11': 'Starts the KDE Plasma session. Ending it logs you out.',
+  'sddm': 'The login screen manager.',
+  'sddm-helper': 'Keeps your login session running for the login screen manager. Ending it logs you out.',
+  'gdm': 'GNOME\'s login screen manager.',
+  'pipewire': 'Audio, video and screen-sharing server.',
+  'pipewire-pulse': 'Lets apps made for PulseAudio play sound through PipeWire.',
+  'wireplumber': 'Decides which speaker, microphone and camera each app uses (PipeWire session manager).',
   'pulseaudio': 'Sound server.',
   'dbus-daemon': 'Message bus that desktop apps use to talk to each other.',
+  'dbus-broker': 'Message bus that desktop apps use to talk to each other.',
+  'dbus-broker-launch': 'Starts and supervises the message bus that desktop apps use to talk to each other.',
   'networkmanager': 'Manages Wi-Fi and wired connections.',
-  'tracker-miner-fs-3': 'GNOME file indexer for search.',
-  'baloo_file': 'KDE file indexer for search.'
+  'wpa_supplicant': 'Connects to Wi-Fi networks and handles Wi-Fi passwords.',
+  'iwd': 'Connects to Wi-Fi networks.',
+  'bluetoothd': 'Bluetooth service.',
+  'systemd-journald': 'Collects system and app logs. Busy when something is writing lots of log messages.',
+  'systemd-logind': 'Tracks who is logged in, and handles the power button, lid and sleep.',
+  'systemd-udevd': 'Sets up hardware as it\'s plugged in.',
+  'systemd-resolved': 'Looks up website names (DNS) and caches the answers.',
+  'systemd-timesyncd': 'Keeps the clock in sync over the internet.',
+  'systemd-oomd': 'Ends apps early when memory runs out, before the whole system freezes.',
+  'systemd-userdbd': 'Answers questions about user accounts.',
+  'polkitd': 'Decides which apps may do administrator tasks, and asks for your password when needed.',
+  'udisksd': 'Mounts USB drives and other disks.',
+  'upowerd': 'Reports battery and power status.',
+  'power-profiles-daemon': 'Switches between power-saver, balanced and performance modes.',
+  'rtkit-daemon': 'Lets audio apps run at real-time priority so sound doesn\'t stutter.',
+  'avahi-daemon': 'Finds printers and other devices on your local network.',
+  'cupsd': 'Printing service.',
+  'xdg-desktop-portal': 'Lets sandboxed apps (Flatpak, Snap) and browsers open files, share the screen and use the camera.',
+  'xdg-desktop-portal-kde': 'KDE\'s file pickers, screen sharing and other dialogs for sandboxed apps and browsers.',
+  'xdg-desktop-portal-gnome': 'GNOME\'s file pickers, screen sharing and other dialogs for sandboxed apps and browsers.',
+  'xdg-desktop-portal-gtk': 'GTK file pickers and dialogs for sandboxed apps.',
+  'xdg-document-portal': 'Gives sandboxed apps access to the files you pick.',
+  'xdg-permission-store': 'Remembers which permissions you gave sandboxed apps.',
+  'at-spi-bus-launcher': 'Accessibility service (screen readers and similar tools).',
+  'at-spi2-registryd': 'Accessibility service (screen readers and similar tools).',
+  'xembedsniproxy': 'Shows old-style tray icons in the Plasma panel.',
+  'polkit-kde-authentication-agent-1': 'Shows the password prompt when an app needs administrator rights.',
+  'tracker-miner-fs-3': 'GNOME file indexer for search. Busy after you add lots of files.',
+  'baloo_file': 'KDE file indexer for search. Busy after you add lots of files; you can turn it off in System Settings → Search.',
+  'baloo_file_extractor': 'KDE search indexer reading the contents of new files.',
+  'nvidia-persistenced': 'Keeps the NVIDIA driver loaded so the GPU starts faster.',
+  'packagekitd': 'Checks for and installs software updates in the background.',
+  'flatpak-session-helper': 'Helps Flatpak apps run.',
+  'bwrap': 'Sandbox wrapper used by Flatpak and some browsers.',
+  'kworker': 'Kernel worker thread: the kernel doing disk, network or driver work.',
+  'ksoftirqd': 'Kernel thread handling network and timer work. Busy under heavy network load.',
+  'kswapd0': 'Kernel memory manager. High CPU here means memory is nearly full and it is swapping.',
+  'firefox': 'Mozilla Firefox. Tabs and add-ons run in helper processes (Web Content, Isolated Web Co, WebExtensions…).',
+  'chrome': 'Google Chrome. Each tab, extension and helper is its own process, so you\'ll see many.',
+  'brave': 'Brave browser. Each tab, extension and helper is its own process, so you\'ll see many.',
+  'chromium': 'Chromium browser. Each tab, extension and helper is its own process, so you\'ll see many.',
+  'steamwebhelper': 'Steam\'s built-in browser that draws the store and library.',
+  'xdg-desktop-por': 'Lets sandboxed apps and browsers open files and share the screen.'
 };
 
 function lower(s) { return String(s || '').toLowerCase(); }
@@ -103,6 +168,6 @@ function makeSets(platform) {
   return { blocked: pick(BLOCKED), risky: pick(RISKY), noPause: pick(NO_PAUSE) };
 }
 
-function about(name) { return ABOUT[lower(name)] || null; }
+function about(name) { const n = lower(name); return ABOUT[n] || ABOUT[n.split('/')[0]] || null; }
 
 module.exports = { makeSets, about, ABOUT };

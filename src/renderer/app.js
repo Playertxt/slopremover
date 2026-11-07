@@ -403,7 +403,7 @@ function rowHtml(x, t) {
     <span class="r cell-heat" style="${heat(x.cpu, 60)}">${fmtPct(x.cpu)}</span>
     <span class="r cell-heat" style="${heat(x.mem, memMax)}">${x.mem > 0 ? fmtBytes(x.mem) : '–'}</span>
     <span class="r">${x.io > 1024 ? fmtRate(x.io) : '0'}</span>
-    <span class="r" title="${x.net == null ? (S.platform === 'win32' ? 'Restart as administrator to see per-app network speed' : 'Not available on Linux') : ''}">${x.net == null ? '–' : x.net > 0 ? fmtRate(x.net) : '0'}</span>
+    <span class="r" title="${x.net == null ? (S.platform === 'win32' ? 'Restart as administrator to see per-app network speed' : 'Install ss (iproute2) to see per-app network speed') : ''}">${x.net == null ? '–' : x.net > 0 ? fmtRate(x.net) : '0'}</span>
     <span class="r">${x.pid || ''}</span>`;
 }
 function actsHtml(x) {
@@ -650,6 +650,8 @@ VIEWS.windows = {
   async load() {
     const r = await api.invoke('windows:list', { invisible: $('#winInvisible').checked });
     if (!r || !r.windows) return;
+    const off = S.platform === 'linux' && S.caps.windows !== 'kwin' && S.caps.windows !== 'x11';
+    $('#winNotice').innerHTML = off ? `<div class="banner"><span>${esc(winSupportText())}</span></div>` : '';
     this.list = r.windows;
     this.render();
   },
@@ -722,6 +724,18 @@ $('#winList').addEventListener('change', async (e) => {
   setTimeout(() => VIEWS.windows.load(), 200);
 });
 
+// What the Windows page can do on this Linux desktop.
+function winSupportText() {
+  switch (S.caps.windows) {
+    case 'kwin': return 'Using KDE Plasma\'s window manager (KWin). Everything on the Windows page works, on Wayland and X11.';
+    case 'x11': return 'Using wmctrl and xdotool on X11.';
+    case 'x11-only': return 'This is a Wayland session, so wmctrl can only see older X11 apps. On KDE Plasma everything works; on other desktops, log in with an X11 session for full window control.';
+    default: return (S.caps.session === 'wayland'
+      ? 'Your desktop doesn\'t let apps list or move windows on Wayland. Window control works on KDE Plasma (Wayland or X11) and on any desktop in an X11 session with wmctrl and xdotool installed.'
+      : 'Install wmctrl, xdotool and xprop (x11-utils) to see and control windows.');
+  }
+}
+
 // ================================================================== Network
 VIEWS.network = {
   enter() { this.load(); clearInterval(this.timer); this.timer = setInterval(() => this.load(), 3000); },
@@ -749,7 +763,8 @@ VIEWS.network = {
     if (!r) return;
     $('#netBanner').innerHTML = r.perApp ? '' : S.platform === 'win32'
       ? '<div class="banner"><span>Windows only shares how fast each app is downloading with administrator programs. You can still see every app\'s connections below.</span><button class="btn primary" data-admin>Restart as administrator</button></div>'
-      : '<div class="banner"><span>Per-app network speed isn\'t available on Linux yet. Connections for your own apps are shown below (run with sudo to see everyone\'s).</span></div>';
+      : '<div class="banner"><span>Per-app network speed needs the <b>ss</b> tool (package iproute2). Connections for your own apps are shown below (run with sudo to see everyone\'s).</span></div>';
+    if (r.perApp && S.platform === 'linux') $('#netBanner').innerHTML = '<p class="hint">Speeds count TCP traffic. UDP traffic (QUIC video streams, games, voice calls) is in the totals above but not in each app\'s numbers.' + (r.admin ? '' : ' Run with sudo to also see other users\' and system apps.') + '</p>';
     const q = lc(S.netSearch);
     let apps = r.apps.filter((a) => a.established || a.listening || a.udp);
     if (q) apps = apps.filter((a) => lc(a.name).includes(q) || a.conns.some((c) => lc(c.host).includes(q) || c.ra.includes(q) || String(c.rp) === q || String(c.lp) === q));
@@ -1185,10 +1200,13 @@ VIEWS.settings = {
       <div class="set"><div><div class="k">Keep running in the tray when closed</div><div class="d">Rules, focus mode and history keep working in the background.</div></div>${tog('closeToTray')}</div>
       <div class="set"><div><div class="k">Notifications</div><div class="d">Used by rules that "tell me".</div></div>${tog('notifications')}</div>
       <div class="set"><div><div class="k">Ask before ending</div><div class="d">End buttons need a second click.</div></div>${tog('confirmEnd')}</div>
-      ${S.platform === 'win32' ? `<div class="set"><div><div class="k">Start with Windows</div><div class="d">Starts quietly in the tray.</div></div>${tog('startWithOS')}</div>` : ''}
+      <div class="set"><div><div class="k">${S.platform === 'win32' ? 'Start with Windows' : 'Start when I log in'}</div><div class="d">Starts quietly in the tray.</div></div>${tog('startWithOS')}</div>
       <div class="set"><div><div class="k">Theme</div></div><select class="btn" data-s="theme">${['system', 'light', 'dark'].map((v) => `<option value="${v}" ${s.theme === v ? 'selected' : ''}>${v[0].toUpperCase() + v.slice(1)}</option>`).join('')}</select></div>
-      <div class="set"><div><div class="k">Administrator</div><div class="d">${admin ? 'Lookout is running as administrator: it can see per-app network speed and control more processes.' : 'Without administrator rights Lookout can\'t see per-app network speed or control some system processes.'}</div></div>
-        ${admin ? '<span class="chip on">On</span>' : '<button class="btn" data-admin>Restart as administrator</button>'}</div>
+      ${S.platform === 'linux' ? `<div class="set"><div><div class="k">Root</div><div class="d">${admin ? 'Lookout is running as root: it can see every process\'s files and connections, raise priorities and control system processes.' : 'Without root Lookout sees only your own apps\' files and connections, can\'t raise priorities above normal and can\'t control system processes.'}</div></div>
+        ${admin ? '<span class="chip on">On</span>' : '<button class="btn" data-admin>How?</button>'}</div>
+      <div class="set"><div><div class="k">Window control</div><div class="d">${esc(winSupportText())}</div></div><span class="chip ${S.caps.windows === 'kwin' || S.caps.windows === 'x11' ? 'on' : ''}">${S.caps.windows === 'kwin' ? 'KWin' : S.caps.windows === 'x11' ? 'X11' : 'Off'}</span></div>`
+      : `<div class="set"><div><div class="k">Administrator</div><div class="d">${admin ? 'Lookout is running as administrator: it can see per-app network speed and control more processes.' : 'Without administrator rights Lookout can\'t see per-app network speed or control some system processes.'}</div></div>
+        ${admin ? '<span class="chip on">On</span>' : '<button class="btn" data-admin>Restart as administrator</button>'}</div>`}
       <div class="set"><div><div class="k">Lookout ${esc(S.version || '')}</div><div class="d">Everything stays on this computer. Lookout never sends your data anywhere (network host names come from your own DNS).</div></div>
         <button class="btn ghost" data-ext="https://github.com/Playertxt/dockyard">Website</button></div>`;
   }

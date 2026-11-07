@@ -214,6 +214,44 @@ test('shellQuote and niceToLevel', () => {
   assert.strictEqual(L.niceToLevel(0), 'normal');
   assert.strictEqual(L.niceToLevel(-10), 'high');
 });
+test('parseSs reads per-socket byte counters by inode', () => {
+  const out = '0 0 192.168.1.5:46444 34.107.243.93:443 timer:(keepalive,1min,0) uid:1000 ino:247408 sk:327d <-> ts sack bbr bytes_sent:2184 bytes_acked:2185 bytes_received:1314 segs_out:12\n' +
+    '0 0 10.0.0.2:22 10.0.0.9:5000 uid:0 ino:0 sk:1 bytes_received:5\n' +
+    '0 0 [::1]:8080 [::1]:41000 ino:999 sk:2 bytes_sent:10 bytes_received:20\n';
+  const m = L.parseSs(out);
+  assert.strictEqual(m.size, 2);
+  assert.deepStrictEqual(m.get('247408'), { in: 1314, out: 2184 });
+  assert.deepStrictEqual(m.get('999'), { in: 20, out: 9 });
+});
+test('fullNames undoes the 15-character limit and groups renamed helpers', () => {
+  assert.deepStrictEqual(L.fullNames('systemd-journal', '/usr/lib/systemd/systemd-journald', ''), { name: 'systemd-journald', app: '' });
+  assert.deepStrictEqual(L.fullNames('xdg-desktop-por', '', '/usr/lib/xdg-desktop-portal-kde'), { name: 'xdg-desktop-portal-kde', app: '' });
+  assert.deepStrictEqual(L.fullNames('Isolated Web Co', '/usr/lib/firefox/firefox', '/usr/lib/firefox/firefox'), { name: 'Isolated Web Co', app: 'firefox' });
+  assert.deepStrictEqual(L.fullNames('backup.sh', '/usr/bin/bash', ''), { name: 'backup.sh', app: '' });
+  assert.deepStrictEqual(L.fullNames('game.exe', '/usr/bin/wine64-preloader', ''), { name: 'game.exe', app: '' });
+  assert.deepStrictEqual(L.fullNames('brave', '/opt/brave-bin/brave', ''), { name: 'brave', app: '' });
+});
+test('helpers with an appName are grouped under their app', () => {
+  const m = new Monitor({ capacity: 10 });
+  const s = m.ingest(sample(1000, [proc(1, 'firefox'), proc(2, 'Isolated Web Co', { appName: 'firefox' }), proc(3, 'Web Content', { appName: 'firefox' })]));
+  assert.deepStrictEqual([...new Set(s.procs.map((p) => p.app))], ['firefox']);
+});
+test('.desktop entries: Exec parsing and localised keys', () => {
+  const D = require('../src/main/platform/desktop');
+  const e = D.parseDesktopEntry('[Desktop Entry]\nName=Firefox\nName[de]=Feuerfuchs\nExec=env MOZ_X=1 /usr/lib/firefox/firefox %u\nIcon=firefox\n[Desktop Action new]\nName=New Window\n');
+  assert.strictEqual(e.Name, 'Firefox');
+  assert.strictEqual(e.Icon, 'firefox');
+  assert.strictEqual(D.execProgram(e.Exec), '/usr/lib/firefox/firefox');
+  assert.strictEqual(D.execProgram('"/opt/My App/app" --flag'), '/opt/My App/app');
+  assert.strictEqual(D.execProgram('%U'), '');
+});
+test('core Linux processes are blocked and explained', () => {
+  const s = known.makeSets('linux');
+  assert.ok(s.blocked.has('systemd') && s.blocked.has('kwin_wayland') && s.blocked.has('systemd-journald'));
+  assert.ok(s.noPause.has('pipewire') && s.noPause.has('plasmashell'));
+  assert.ok(known.about('kworker/3:1-events'));
+  assert.ok(known.about('kwin_wayland'));
+});
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

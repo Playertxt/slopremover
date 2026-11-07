@@ -188,6 +188,7 @@ select.btn { padding: 5px 8px; }
 .win { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; }
 .win .wt { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .win .ws { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.win .ws img, .win .ws .noicon { width: 16px; height: 16px; flex: none; }
 .win .wa { display: flex; gap: 5px; align-items: center; }
 .win.lost { border-color: var(--warn); background: linear-gradient(90deg, var(--warn-soft), transparent 60%), var(--panel); }
 .lost-box { margin-bottom: 16px; }
