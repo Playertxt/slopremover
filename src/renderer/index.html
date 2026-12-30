@@ -3,14 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
-  <title>Lookout</title>
+  <title>Slopremover</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="app">
     <aside class="nav">
-      <div class="brand"><img src="../assets/icon.png" alt=""><span>Lookout</span></div>
+      <div class="brand"><img src="../assets/icon.png" alt=""><span>Slopremover</span></div>
       <nav id="nav">
+        <button data-view="doctor"><svg viewBox="0 0 24 24"><path d="M4 19V7l8-4 8 4v12"/><path d="M9 19v-6h6v6"/></svg><span>Doctor</span></button>
+        <button data-view="cleanup"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M7 7l1 13h8l1-13"/></svg><span>Clean up</span></button>
+        <button data-view="incidents"><svg viewBox="0 0 24 24"><path d="M4 19V5"/><path d="M4 15c3-6 5 2 8-4 2-4 4-1 8-6"/></svg><span>Incidents</span></button>
         <button data-view="overview"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>Why is it slow?</span></button>
         <button data-view="processes"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Processes</span></button>
         <button data-view="windows"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg><span>Windows</span><em id="lostBadge" class="badge" hidden></em></button>
@@ -28,9 +31,50 @@
     </aside>
 
     <main id="main">
+      <div id="demoBanner" class="demo-banner" hidden>Demo mode: sample machine data, including a game stutter about 10 minutes ago.</div>
+      <!-- Doctor -->
+      <section class="view" id="v-doctor">
+        <header class="vh"><div><h1>Ask the doctor</h1><p class="sub">Ask why something felt slow. The answer starts with the cause, then the evidence.</p></div>
+          <div class="vh-right" id="doctorChips"></div></header>
+        <div class="doctor-layout">
+          <div class="doctor-thread" id="doctorThread"><div class="empty">Ask why the PC felt slow, what a process is, or describe a rule in plain English.</div></div>
+          <div id="doctorFixes" class="doctor-fixes"></div>
+          <details class="sent-box">
+            <summary>See what's sent</summary>
+            <p class="hint">Usernames, home paths and secrets are stripped first. Process names stay, marked as untrusted.</p>
+            <pre class="mono sent" id="doctorSent">Nothing sent yet.</pre>
+          </details>
+        </div>
+        <form class="doctor-compose" id="doctorForm">
+          <input id="doctorInput" class="search grow" placeholder="Why did my game stutter?" spellcheck="true" autocomplete="off">
+          <button class="btn primary" type="submit">Ask</button>
+        </form>
+        <div class="quick" id="doctorQuick">
+          <button type="button" class="chip" data-q="Why did my game stutter?">Game stutter</button>
+          <button type="button" class="chip" data-q="Why is my PC slow right now?">Why is it slow?</button>
+          <button type="button" class="chip" data-q="What is updatedb?">What is updatedb?</button>
+          <button type="button" class="chip" data-q="What happened in the last slowdown?">Incident report</button>
+          <button type="button" class="chip" data-q="Clean up background bloat">Clean up</button>
+        </div>
+      </section>
+
+      <section class="view" id="v-cleanup">
+        <header class="vh"><div><h1>Clean up</h1><p class="sub">A reversible plan for background bloat and idle hogs. Nothing runs until you approve it.</p></div>
+          <div class="vh-right"><button class="btn" id="cleanupUndo" hidden>Undo last clean-up</button><button class="btn primary" id="cleanupApply">Apply selected</button></div></header>
+        <p class="hint" id="cleanupSummary">Looking for background apps…</p>
+        <div id="cleanupList" class="cards"></div>
+        <h3 class="section">Startup to review</h3>
+        <div id="cleanupStartup" class="cards"></div>
+      </section>
+
+      <section class="view" id="v-incidents">
+        <header class="vh"><div><h1>Incidents</h1><p class="sub">Slowdowns from the history Slopremover has kept, with the likely cause marked on the chart.</p></div></header>
+        <div id="incidentList" class="cards"><div class="empty">No slowdown in the recorded history yet.</div></div>
+      </section>
+
       <!-- Overview -->
       <section class="view" id="v-overview">
-        <header class="vh"><div><h1>How's your PC doing?</h1><p class="sub">Lookout checks what's slowing things down and explains it in plain words.</p></div>
+        <header class="vh"><div><h1>How's your PC doing?</h1><p class="sub">Slopremover checks what's slowing things down and explains it in plain words.</p></div>
           <div class="vh-right" id="chips"></div></header>
         <div class="meters" id="meters"></div>
         <div class="findings" id="findings"><div class="empty">Taking the first measurements…</div></div>
@@ -80,7 +124,7 @@
 
       <!-- History -->
       <section class="view" id="v-history">
-        <header class="vh"><div><h1>History</h1><p class="sub">Scroll back to see what was hogging your PC a few minutes ago. Lookout keeps the last hour while it runs.</p></div>
+        <header class="vh"><div><h1>History</h1><p class="sub">Scroll back to see what was hogging your PC a few minutes ago. Slopremover keeps the last hour while it runs.</p></div>
           <div class="vh-right">
             <div class="seg" id="histMetric"><button data-m="cpu">CPU</button><button data-m="mem">Memory</button><button data-m="io">Disk &amp; I/O</button><button data-m="net">Network</button></div>
             <div class="seg" id="histRange"><button data-r="5">5 min</button><button data-r="15">15 min</button><button data-r="30">30 min</button><button data-r="60">1 hour</button></div>
@@ -100,8 +144,14 @@
 
       <!-- Rules -->
       <section class="view" id="v-rules">
-        <header class="vh"><div><h1>Rules</h1><p class="sub">Let Lookout handle things for you. Rules apply to whole apps and run while Lookout is open (even in the tray).</p></div>
+        <header class="vh"><div><h1>Rules</h1><p class="sub">Let Slopremover handle things for you. Rules apply to whole apps and run while Slopremover is open (even in the tray).</p></div>
           <div class="vh-right"><button class="btn primary" id="addRule">New rule</button></div></header>
+        <div class="card rule-plain">
+          <h3>Write a rule in plain English</h3>
+          <p class="hint">Example: When chrome uses more than 2 GB of memory, tell me. You get a preview before anything is saved.</p>
+          <div class="row"><input id="rulePlain" class="search grow" placeholder="When Discord is running while OBS is running, lower Discord" spellcheck="true"><button class="btn" id="rulePlainGo">Preview</button></div>
+          <div id="rulePlainPreview"></div>
+        </div>
         <div id="ruleEditor"></div>
         <div id="ruleList" class="rule-list"></div>
         <h3 class="section">Ideas</h3>
@@ -153,5 +203,6 @@
   <div id="menu" class="menu" hidden></div>
   <div id="toasts" class="toasts"></div>
   <script src="app.js"></script>
+  <script src="doctor.js"></script>
 </body>
 </html>

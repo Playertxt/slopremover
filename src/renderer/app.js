@@ -1,13 +1,14 @@
 'use strict';
 /* global window, document */
-const api = window.lookout;
+const api = window.slopremover;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const lc = (s) => String(s || '').toLowerCase();
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const S = {
-  view: 'overview', tick: null, names: {}, icons: {}, iconQueue: new Set(), settings: {}, rules: [], recent: [], focus: { active: false }, focusPrefs: {},
+  view: 'doctor', tick: null, names: {}, icons: {}, iconQueue: new Set(), settings: {}, rules: [], recent: [], focus: { active: false }, focusPrefs: {},
+  demo: false, grok: {}, doctor: { messages: [], sent: null, fixes: [], busy: false },
   procMode: 'apps', sort: { key: 'cpu', dir: -1 }, expanded: new Set(), collapsed: new Set(), sel: null, search: '', armed: null, platform: 'win32', caps: {},
   hist: { metric: 'cpu', range: 15, data: null, hidden: new Set(), hover: null, pinned: null, evFilter: 'actions' },
   netOpen: new Set(), netSearch: '', winSearch: '', diag: null, netSpark: { rx: [], tx: [] }, editing: null, focusPick: null, focusPause: new Set()
@@ -126,7 +127,7 @@ async function act(kind, target, action, extra = {}) {
 // ------------------------------------------------------------------ navigation
 const VIEWS = {};
 function setView(v) {
-  if (!document.getElementById('v-' + v)) v = 'overview';
+  if (!document.getElementById('v-' + v)) v = 'doctor';
   if (S.view && VIEWS[S.view] && VIEWS[S.view].leave) VIEWS[S.view].leave();
   S.view = v;
   $$('.view').forEach((el) => el.classList.toggle('active', el.id === 'v-' + v));
@@ -237,7 +238,7 @@ $('#findings').addEventListener('click', async (e) => {
   const target = { app: f.app, display: S.names[f.app] || f.app };
   if (a === 'history') return setView('history');
   if (a === 'network') return setView('network');
-  if (a === 'resumeall') { await api.invoke('resumeAll'); toast('Resumed everything Lookout paused.'); return VIEWS.overview.refresh(); }
+  if (a === 'resumeall') { await api.invoke('resumeAll'); toast('Resumed everything Slopremover paused.'); return VIEWS.overview.refresh(); }
   if (a === 'details') { S.sel = { type: 'app', id: f.app }; S.procMode = 'apps'; setView('processes'); return; }
   if ((a === 'end' || a === 'restart') && needsConfirm('f-' + f.id + '-' + a)) return;
   if (a === 'restart' && f.pid) await act('proc', { pid: f.pid, k: null, display: target.display }, 'restart');
@@ -248,7 +249,7 @@ $('#findings').addEventListener('click', async (e) => {
 document.addEventListener('click', async (e) => {
   const g = e.target.closest('[data-go]');
   if (g) setView(g.dataset.go);
-  if (e.target.closest('[data-resumeall]')) { await api.invoke('resumeAll'); toast('Resumed everything Lookout paused.'); }
+  if (e.target.closest('[data-resumeall]')) { await api.invoke('resumeAll'); toast('Resumed everything Slopremover paused.'); }
 });
 
 // ------------------------------------------------------------------ charts
@@ -396,8 +397,8 @@ function rowHtml(x, t) {
   if (x.hung) tags.push('<span class="tag hung">Not responding</span>');
   if (x.paused) tags.push('<span class="tag paused">Paused</span>'); else if (x.somePaused) tags.push('<span class="tag paused">Part paused</span>');
   if (x.focus) tags.push('<span class="tag focus">Focus</span>');
-  if (x.prot === 'blocked') tags.push('<span class="tag sys" title="Core system process: Lookout won\'t end it">System</span>');
-  if (x.prot === 'self') tags.push('<span class="tag sys">Lookout</span>');
+  if (x.prot === 'blocked') tags.push('<span class="tag sys" title="Core system process: Slopremover won\'t end it">System</span>');
+  if (x.prot === 'self') tags.push('<span class="tag sys">Slopremover</span>');
   const memMax = t.memTotal / 4;
   return `<span class="name">${indent}${tw}${iconHtml(x.exe)}<span class="nm" title="${esc(x.name + (x.title ? ' — ' + x.title : ''))}">${esc(x.child ? (x.title || x.name) : x.display)}</span>${x.count ? `<span class="count">${x.count}</span>` : ''}${tags.join('')}</span>
     <span class="r cell-heat" style="${heat(x.cpu, 60)}">${fmtPct(x.cpu)}</span>
@@ -483,9 +484,9 @@ VIEWS.processes = {
     const prot = d.prot;
     const noPause = isApp ? x.noPause : d.noPause;
     const endId = 'dend-' + sel.id;
-    const notice = prot === 'blocked' ? '<div class="notice bad">This is a core part of the operating system. Lookout won\'t end or pause it.</div>'
-      : prot === 'risky' ? '<div class="notice warn">This is a system or service process. You can end it, but Lookout will ask first.</div>'
-        : prot === 'self' ? '<div class="notice warn">This is Lookout itself.</div>' : '';
+    const notice = prot === 'blocked' ? '<div class="notice bad">This is a core part of the operating system. Slopremover won\'t end or pause it.</div>'
+      : prot === 'risky' ? '<div class="notice warn">This is a system or service process. You can end it, but Slopremover will ask first.</div>'
+        : prot === 'self' ? '<div class="notice warn">This is Slopremover itself.</div>' : '';
     const kv = [];
     if (!isApp) {
       kv.push(['PID', d.pid]);
@@ -511,7 +512,7 @@ VIEWS.processes = {
     box.innerHTML = `
       <div class="dh">${iconHtml(d.exe)}<div><div class="t">${esc(d.display)}</div><div class="s">${esc(d.name)}${d.desc && d.desc !== d.display ? ' · ' + esc(d.desc) : ''}</div></div></div>
       ${notice}
-      ${d.about ? `<div class="about"><b>What is this?</b>${esc(d.about)}</div>` : ''}
+      ${d.about ? `<div class="about"><b>What is this?</b>${esc(d.about)}</div>` : `<div class="about"><b>What is this?</b><span id="aboutText">No built-in note.</span> <button class="btn small" data-d="explain">Explain with Grok</button></div>`}
       <div class="acts-grid">
         <button class="btn danger ${armed(endId) ? 'armed' : ''}" data-d="end" ${prot === 'blocked' || prot === 'self' ? 'disabled' : ''}>${armed(endId) ? 'Click again to end' : isApp ? `End all ${d.count}` : 'End task'}</button>
         ${paused ? '<button class="btn" data-d="resume">Resume</button>' : `<button class="btn" data-d="pause" ${noPause ? 'disabled' : ''}>Pause</button>`}
@@ -601,6 +602,12 @@ $('#procDetail').addEventListener('click', async (e) => {
   const target = kind === 'app' ? { app: sel.id, display: d.display } : { pid: d.pid, k: d.k, display: d.display };
   const a = b.dataset.d;
   if (a === 'rule') return newRuleFor(d.name);
+  if (a === 'explain') {
+    const r = await api.invoke('doctor:explain', { name: d.name });
+    const el = $('#aboutText');
+    if (el) el.textContent = (r && r.text) || (r && r.reason) || 'No explanation.';
+    return;
+  }
   if ((a === 'end' || a === 'endtree') && needsConfirm('dend-' + sel.id)) { VIEWS.processes.renderDetail(d, sel); return; }
   await act(kind, target, a);
   VIEWS.processes.detail(true);
@@ -630,7 +637,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Delete' && i >= 0) {
     const x = rows[i];
-    if (x.prot === 'blocked' || x.prot === 'self') return toast("Lookout won't end that one.", { err: true });
+    if (x.prot === 'blocked' || x.prot === 'self') return toast("Slopremover won't end that one.", { err: true });
     const id = 'del-' + x.id;
     if (!armed(id)) { arm(id); toast(`Press Delete again to end ${x.display}.`); return; }
     S.armed = null;
@@ -656,7 +663,7 @@ VIEWS.windows = {
     this.render();
   },
   lostReason(w) {
-    if (w.ours) return 'Hidden by Lookout';
+    if (w.ours) return 'Hidden by Slopremover';
     if (w.offscreen) return 'Off-screen';
     // Overlays (game bars, screen recorders) are see-through on purpose; only real app windows count.
     if (w.visible && w.alpha < 40 && (w.taskbar || w.appLike)) return 'Invisible (fully see-through)';
@@ -860,7 +867,7 @@ VIEWS.history = {
       d.t.forEach((t, i) => (i ? g.lineTo(X(t), Y(s.values[i])) : g.moveTo(X(t), Y(s.values[i]))));
       g.strokeStyle = colors[si % colors.length]; g.lineWidth = 1.8; g.stroke();
     });
-    // markers for things Lookout or you did
+    // markers for things Slopremover or you did
     for (const e of h.events || []) {
       if (!['kill', 'rule', 'pause', 'resume', 'priority', 'focus', 'relaunch'].includes(e.type) || e.t < t0) continue;
       const x = X(e.t);
@@ -1001,7 +1008,7 @@ VIEWS.rules = {
         ${e.action === 'priority' ? `<label>Priority<select data-e="level">${Object.entries(PRI).filter(([k]) => k !== 'realtime').map(([k, v]) => `<option value="${k}" ${e.level === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>` : ''}
       </div>
       <div class="preview">${describeRule(e)}</div>
-      ${e.action === 'end' ? '<p class="hint">Ended apps appear in Recently ended, so you can start them again. Lookout never ends system processes with a rule.</p>' : ''}
+      ${e.action === 'end' ? '<p class="hint">Ended apps appear in Recently ended, so you can start them again. Slopremover never ends system processes with a rule.</p>' : ''}
       <div class="row"><button class="btn primary" data-e="save">Save rule</button><button class="btn" data-e="cancel">Cancel</button></div></div>`;
   }
 };
@@ -1072,7 +1079,7 @@ VIEWS.focus = {
     box.innerHTML = `<div class="card">
       <h3>1. What do you want to focus on?</h3>
       <div class="pick" id="fPick">${withWin.map((c) => `<label class="${c.app === S.focusPick ? 'on' : ''}" data-app="${esc(c.app)}"><input type="radio" name="fapp" ${c.app === S.focusPick ? 'checked' : ''} hidden>${iconHtml(c.exe)}<span>${esc(c.name)}</span><small>${fmtPct(c.cpu)}</small></label>`).join('') || '<div class="empty">Open the app you want to focus on first.</div>'}</div>
-      <h3>2. What should Lookout do?</h3>
+      <h3>2. What should Slopremover do?</h3>
       <div class="opts">
         <label class="check"><input type="checkbox" id="fBoost" ${S.focusPrefs.boost !== false ? 'checked' : ''}> Give it High priority, so it wins when apps compete for the CPU</label>
         <label class="check"><input type="checkbox" id="fLower" ${S.focusPrefs.lower !== false ? 'checked' : ''}> Set any background app that keeps using CPU to Low priority (including ones that start later)</label>
@@ -1117,7 +1124,7 @@ function resultRows(list, kind) {
     const id = kind + '-' + x.pid;
     const can = x.k && x.prot !== 'blocked' && x.prot !== 'self';
     return `<div class="rrow"><div><div class="name">${iconHtml(x.exe)}<b>${esc(x.display || x.name)}</b></div><div class="s">${esc(x.name)} · PID ${x.pid}${x.service ? ' · service ' + esc(x.service) : ''}${x.extra ? ' · ' + x.extra : ''}</div></div>
-      <button class="btn small danger ${armed(id) ? 'armed' : ''}" data-end="${x.pid}" data-k="${esc(x.k || '')}" ${can ? '' : 'disabled'} title="${can ? '' : 'Lookout won\'t end system processes'}">${armed(id) ? 'Sure?' : 'End task'}</button></div>`;
+      <button class="btn small danger ${armed(id) ? 'armed' : ''}" data-end="${x.pid}" data-k="${esc(x.k || '')}" ${can ? '' : 'disabled'} title="${can ? '' : 'Slopremover won\'t end system processes'}">${armed(id) ? 'Sure?' : 'End task'}</button></div>`;
   }).join('');
 }
 async function checkFile() {
@@ -1195,20 +1202,23 @@ VIEWS.settings = {
     this.lastAdmin = admin;
     const tog = (k) => `<label class="toggle"><input type="checkbox" data-s="${k}" ${s[k] ? 'checked' : ''}><i></i></label>`;
     $('#settingsBody').innerHTML = `
-      <div class="set"><div><div class="k">Update every</div><div class="d">How often Lookout measures. Faster is smoother but uses a little more CPU.</div></div>
+      <div class="set"><div><div class="k">Update every</div><div class="d">How often Slopremover measures. Faster is smoother but uses a little more CPU.</div></div>
         <select class="btn" data-s="interval">${[1, 2, 5].map((v) => `<option value="${v}" ${+s.interval === v ? 'selected' : ''}>${v} second${v > 1 ? 's' : ''}</option>`).join('')}</select></div>
       <div class="set"><div><div class="k">Keep running in the tray when closed</div><div class="d">Rules, focus mode and history keep working in the background.</div></div>${tog('closeToTray')}</div>
       <div class="set"><div><div class="k">Notifications</div><div class="d">Used by rules that "tell me".</div></div>${tog('notifications')}</div>
       <div class="set"><div><div class="k">Ask before ending</div><div class="d">End buttons need a second click.</div></div>${tog('confirmEnd')}</div>
       <div class="set"><div><div class="k">${S.platform === 'win32' ? 'Start with Windows' : 'Start when I log in'}</div><div class="d">Starts quietly in the tray.</div></div>${tog('startWithOS')}</div>
       <div class="set"><div><div class="k">Theme</div></div><select class="btn" data-s="theme">${['system', 'light', 'dark'].map((v) => `<option value="${v}" ${s.theme === v ? 'selected' : ''}>${v[0].toUpperCase() + v.slice(1)}</option>`).join('')}</select></div>
-      ${S.platform === 'linux' ? `<div class="set"><div><div class="k">Root</div><div class="d">${admin ? 'Lookout is running as root: it can see every process\'s files and connections, raise priorities and control system processes.' : 'Without root Lookout sees only your own apps\' files and connections, can\'t raise priorities above normal and can\'t control system processes.'}</div></div>
+      ${S.platform === 'linux' ? `<div class="set"><div><div class="k">Root</div><div class="d">${admin ? 'Slopremover is running as root: it can see every process\'s files and connections, raise priorities and control system processes.' : 'Without root Slopremover sees only your own apps\' files and connections, can\'t raise priorities above normal and can\'t control system processes.'}</div></div>
         ${admin ? '<span class="chip on">On</span>' : '<button class="btn" data-admin>How?</button>'}</div>
       <div class="set"><div><div class="k">Window control</div><div class="d">${esc(winSupportText())}</div></div><span class="chip ${S.caps.windows === 'kwin' || S.caps.windows === 'x11' ? 'on' : ''}">${S.caps.windows === 'kwin' ? 'KWin' : S.caps.windows === 'x11' ? 'X11' : 'Off'}</span></div>`
-      : `<div class="set"><div><div class="k">Administrator</div><div class="d">${admin ? 'Lookout is running as administrator: it can see per-app network speed and control more processes.' : 'Without administrator rights Lookout can\'t see per-app network speed or control some system processes.'}</div></div>
+      : `<div class="set"><div><div class="k">Administrator</div><div class="d">${admin ? 'Slopremover is running as administrator: it can see per-app network speed and control more processes.' : 'Without administrator rights Slopremover can\'t see per-app network speed or control some system processes.'}</div></div>
         ${admin ? '<span class="chip on">On</span>' : '<button class="btn" data-admin>Restart as administrator</button>'}</div>`}
-      <div class="set"><div><div class="k">Lookout ${esc(S.version || '')}</div><div class="d">Everything stays on this computer. Lookout never sends your data anywhere (network host names come from your own DNS).</div></div>
-        <button class="btn ghost" data-ext="https://github.com/Playertxt/dockyard">Website</button></div>`;
+      <div class="set"><div><div class="k">Grok API key</div><div class="d">${S.grok && S.grok.configured ? 'Key loaded from ' + esc(S.grok.source) + '. The task manager works without a key; Doctor uses Grok when one is set.' : 'Optional. Stored with the system keychain when possible, or read from GROK_API_KEY / XAI_API_KEY. Without a key, Doctor still answers from local data.'}</div></div>
+        <div class="row" style="margin:0"><input id="grokKey" class="search" type="password" placeholder="Paste a key" spellcheck="false"><button class="btn" data-grok-save>Save</button><button class="btn ghost" data-grok-clear>Clear</button></div></div>
+      <div class="set"><div><div class="k">MCP actions</div><div class="d">The local MCP server is read-only unless you turn this on. Even then, end/pause/priority still go through the usual safety checks.</div></div>${tog('mcpAllowActions')}</div>
+      <div class="set"><div><div class="k">Slopremover ${esc(S.version || '')}</div><div class="d">Live process data stays on this computer unless you ask Doctor a question. Then a redacted slice is sent to the Grok API. Network host names come from your own DNS.</div></div>
+        <button class="btn ghost" data-ext="https://github.com/Playertxt/slopremover">Website</button></div>`;
   }
 };
 $('#settingsBody').addEventListener('change', async (e) => {
@@ -1240,6 +1250,9 @@ function applyTheme() {
   S.focusPrefs = init.focusPrefs || {};
   S.names = init.names || {};
   S.version = init.version;
+  S.demo = !!init.demo;
+  S.grok = init.grok || {};
+  if (S.demo) $('#demoBanner').hidden = false;
   applyTheme();
   api.on('tick', onTick);
   api.on('names', (n) => { S.names = n; });
@@ -1252,5 +1265,7 @@ function applyTheme() {
   api.on('event', (e) => { if (S.view === 'history' && ['kill', 'rule', 'pause', 'resume', 'priority', 'focus', 'relaunch'].includes(e.type)) VIEWS.history.load(); });
   VIEWS.recent.render();
   const q = new URLSearchParams(location.search).get('view');
-  setView(q || 'overview');
+  setView(q || 'doctor');
 })();
+
+window.SR = { api, $, $$, esc, toast, S, VIEWS, setView, saveRules, describeRule };

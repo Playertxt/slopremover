@@ -1,6 +1,6 @@
 'use strict';
-// KDE Plasma window backend (Wayland and X11). KWin only lets scripts see windows, so for each request Lookout loads a
-// tiny KWin script over D-Bus; the script does the work and calls back into Lookout's own D-Bus object with the result.
+// KDE Plasma window backend (Wayland and X11). KWin only lets scripts see windows, so for each request Slopremover loads a
+// tiny KWin script over D-Bus; the script does the work and calls back into Slopremover's own D-Bus object with the result.
 
 const fs = require('fs');
 const os = require('os');
@@ -9,7 +9,7 @@ const path = require('path');
 let dbus = null;
 try { dbus = require('dbus-next'); } catch (_) { /* optional */ }
 
-const IFACE = 'app.lookout.Bridge';
+const IFACE = 'app.slopremover.Bridge';
 
 // Runs inside KWin. `REQ`, `ARGS` and `BUS` are filled in per request.
 const PRELUDE = `
@@ -91,7 +91,7 @@ class KWinWindows {
     this.ids = new Map(); // uuid -> small number (the UI uses numeric ids)
     this.uuids = new Map();
     this.nextId = 1;
-    this.dir = path.join(os.tmpdir(), `lookout-kwin-${process.getuid ? process.getuid() : 0}`);
+    this.dir = path.join(os.tmpdir(), `slopremover-kwin-${process.getuid ? process.getuid() : 0}`);
   }
 
   // True when KWin is running on this session bus and we could register our callback object.
@@ -113,7 +113,7 @@ class KWinWindows {
         Report(req, json) { self._report(req, json); }
       }
       Bridge.configureMembers({ methods: { Report: { inSignature: 'ss', outSignature: '' } } });
-      this.busName = `app.lookout.p${process.pid}`;
+      this.busName = `app.slopremover.p${process.pid}`;
       await this.bus.requestName(this.busName, 0);
       this.bus.export('/', new Bridge(IFACE));
       this.scripting = true;
@@ -121,7 +121,7 @@ class KWinWindows {
       const probe = await this.list();
       return Array.isArray(probe);
     } catch (e) {
-      if (process.env.LOOKOUT_DEBUG) console.error('[kwin]', e);
+      if (process.env.SLOPREMOVER_DEBUG) console.error('[kwin]', e);
       this.close();
       return false;
     }
@@ -147,7 +147,7 @@ class KWinWindows {
   async _runNow(body, args) {
     if (!this.scripting) throw new Error('KWin is not available');
     const req = String(this.nextReq++);
-    const name = `lookout_${process.pid}_${req}`;
+    const name = `slopremover_${process.pid}_${req}`;
     const file = path.join(this.dir, name + '.js');
     const src = `const REQ = ${JSON.stringify(req)}; const BUS = ${JSON.stringify(this.busName)}; const ARGS = ${JSON.stringify(args || [])};\n` + PRELUDE + body;
     fs.writeFileSync(file, src, { mode: 0o600 });

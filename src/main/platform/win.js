@@ -33,11 +33,11 @@ class WinPlatform {
     const dir = path.join(this.workDir, 'helper');
     fs.mkdirSync(dir, { recursive: true });
     for (const f of fs.readdirSync(dir)) {
-      if (/^lookout-helper-.*\.dll$/.test(f) && !f.includes(hash)) { try { fs.unlinkSync(path.join(dir, f)); } catch (_) { /* in use */ } }
+      if (/^slopremover-helper-.*\.dll$/.test(f) && !f.includes(hash)) { try { fs.unlinkSync(path.join(dir, f)); } catch (_) { /* in use */ } }
     }
     const cs = path.join(dir, 'helper.cs');
     const ps1 = path.join(dir, 'helper.ps1');
-    const dll = path.join(dir, `lookout-helper-${hash}.dll`);
+    const dll = path.join(dir, `slopremover-helper-${hash}.dll`);
     fs.writeFileSync(cs, src);
     fs.writeFileSync(ps1, loader);
 

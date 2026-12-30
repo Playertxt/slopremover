@@ -1,4 +1,4 @@
-name: Build Lookout
+name: Build Slopremover
 
 on:
   push:
@@ -27,7 +27,7 @@ jobs:
       - run: npx electron-builder ${{ matrix.target }} --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: lookout-${{ matrix.os }}
+          name: slopremover-${{ matrix.os }}
           path: |
             dist/*.exe
             dist/*.AppImage

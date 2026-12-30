@@ -1,0 +1,46 @@
+'use strict';
+// SLOPREMOVER_HARNESS=test/capture-demo.js electron . --demo --no-sandbox
+const fs = require('fs');
+const path = require('path');
+
+module.exports = async function ({ win, wait, capture, exec, quit }) {
+  const out = path.join(__dirname, '..', 'docs', 'screenshots');
+  fs.mkdirSync(out, { recursive: true });
+  await wait(2500);
+  await exec('document.documentElement.dataset.theme = "dark"');
+  await exec('window.SR.setView("doctor")');
+  await wait(400);
+  await capture(path.join(out, 'doctor.png'));
+  await exec('document.getElementById("doctorInput").value = "Why did my game stutter?"');
+  await exec('document.getElementById("doctorForm").requestSubmit()');
+  await wait(1400);
+  await capture(path.join(out, 'doctor-answer.png'));
+  await exec('window.SR.setView("overview")');
+  await wait(900);
+  await capture(path.join(out, 'overview.png'));
+  await exec('window.SR.setView("cleanup")');
+  await wait(700);
+  await capture(path.join(out, 'cleanup.png'));
+  await exec('window.SR.setView("incidents")');
+  await wait(700);
+  await capture(path.join(out, 'incidents.png'));
+  await exec('window.SR.setView("processes")');
+  await wait(800);
+  await capture(path.join(out, 'processes.png'));
+  await exec('window.SR.setView("rules")');
+  await wait(400);
+  await exec('document.getElementById("rulePlain").value = "When chrome uses more than 2 GB of memory, tell me"');
+  await exec('document.getElementById("rulePlainGo").click()');
+  await wait(400);
+  await capture(path.join(out, 'rules.png'));
+  await exec('window.SR.setView("settings")');
+  await wait(400);
+  await exec('document.getElementById("v-settings").scrollTop = document.getElementById("v-settings").scrollHeight');
+  await wait(200);
+  await capture(path.join(out, 'settings.png'));
+  await exec('document.documentElement.dataset.theme = "light"');
+  await exec('window.SR.setView("doctor")');
+  await wait(400);
+  await capture(path.join(out, 'doctor-light.png'));
+  quit();
+};

@@ -117,7 +117,7 @@ class RuleEngine {
       for (const a of apps.values()) for (const p of a.procs) live.set(p.k, p);
       const procs = [...acted.entries()].filter(([k]) => live.has(k)).map(([k, v]) => ({ ...live.get(k), prevPriority: v.priority }));
       if (procs.length && (r.action === 'pause' || r.action === 'priority')) {
-        actions.push({ rule: r, kind: r.action === 'pause' ? 'resume' : 'restorePriority', app: procs[0].app, name: procs[0].name, procs, text: `${r.whileApp} closed, so Lookout undid: ` + describeRule(r) });
+        actions.push({ rule: r, kind: r.action === 'pause' ? 'resume' : 'restorePriority', app: procs[0].app, name: procs[0].name, procs, text: `${r.whileApp} closed, so Slopremover undid: ` + describeRule(r) });
       }
     }
   }

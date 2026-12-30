@@ -1,65 +1,150 @@
-# Lookout
+# Slopremover
 
-A task manager for **Windows 10/11** and **Linux** that does what the built-in one doesn't: it tells you *why* your PC is slow, remembers the last hour, finds lost windows and locked files, and handles things for you with rules.
+A task manager and PC doctor for **Windows 10/11** and **Linux**. It tells you *why* your PC is slow, remembers the last hour, and can ask Grok to diagnose a problem from that live data. Fixes run only after you approve them.
 
-![icon](build/icon.png)
+![Slopremover icon](build/icon.png)
 
-## Download
+![Doctor answering a stutter question from demo history](docs/screenshots/doctor-answer.png)
 
-Get the latest version from [**Releases**](https://github.com/Playertxt/dockyard/releases/latest).
-
-### Windows
-
-- `Lookout-Setup-<version>.exe` is the installer.
-- `Lookout-<version>-portable.exe` runs without installing.
-
-The Windows build isn't code-signed, so SmartScreen may warn you. Click **More info → Run anyway**.
-
-### Linux
-
-Pick the file that matches your distribution:
-
-| File | For | How to install |
-| --- | --- | --- |
-| `Lookout-<version>.AppImage` | Any distribution | `chmod +x Lookout-*.AppImage`, then run it |
-| `lookout_<version>_amd64.deb` | Ubuntu, Debian, Linux Mint, Pop!_OS | `sudo apt install ./lookout_*_amd64.deb` |
-| `lookout-<version>.pacman` | Arch, Manjaro, EndeavourOS, CachyOS | `sudo pacman -U lookout-*.pacman` |
-| `lookout-<version>.tar.gz` | Anything else | Unpack it and run `./lookout` |
-
-The `.deb` and `.pacman` packages add Lookout to your app menu. With the AppImage or tarball, start it from wherever you saved it.
-
-See [Linux](#linux) for what works on which desktop.
-
-## What it does that Task Manager doesn't
-
-| Feature | What you get |
-| --- | --- |
-| **Why is it slow?** | A plain-English check-up. For example: "Chrome is using 4.2 GB of memory", "Teams has used 30% CPU for 12 minutes", "Drive C: is almost full". Each finding has a fix button. |
-| **History** | Scroll back through the last hour. See which app spiked CPU, memory, disk or network, and click any moment to see every app at that time. |
-| **Rules** | "When an app uses over 2 GB, tell me." "Always run my game at High priority." "Lower Discord while OBS is open, then put it back." |
-| **Pause and resume** | Freeze any app completely, so it uses no CPU, and carry on later exactly where it was. |
-| **Undo end task** | Ended the wrong thing? Start it again with the same program and command line, from the toast or from *Recently ended*. |
-| **Leak detector** | Flags apps whose memory keeps growing and never comes back down. |
-| **Who's using this file or port?** | Find what's locking a file or a USB drive, or what's sitting on port 3000, and end it. |
-| **Network per app** | Every app's connections, with host names, plus each app's download and upload speed. On Windows the speeds need administrator rights; on Linux they work without root. |
-| **Focus mode** | One click gives a game or work app High priority and turns down background hogs. Optionally pause apps like OneDrive. Everything goes back when you stop. |
-| **Lost windows** | Finds windows that are off-screen, fully transparent, tiny or hidden, and brings them back to the middle of your screen. You can also keep any window on top, make it see-through, or hide it. |
-| **What is this process?** | Explanations for common system processes, a tree view, and grouping by app. |
-
-Lookout won't end or pause core system processes, and it asks before ending services. If Lookout closes or crashes, anything it paused is resumed and any priorities it changed are put back.
-
-## Run from source
+## Quick start
 
 You need [Node.js](https://nodejs.org) 18 or newer.
 
 ```bash
-git clone https://github.com/Playertxt/dockyard.git lookout
-cd lookout
+git clone https://github.com/Playertxt/slopremover.git slopremover
+cd slopremover
 npm install
 npm start
 ```
 
-Closing the window keeps Lookout in the tray so rules keep working. To quit, right-click the tray icon and choose **Quit**.
+Try the Grok screens without a key:
+
+```bash
+npm run demo
+```
+
+Demo mode uses a sample machine with a game stutter about 10 minutes ago. It never ends, pauses, or reprioritizes real processes.
+
+Closing the window keeps Slopremover in the tray so rules keep working. To quit, right-click the tray icon and choose **Quit**.
+
+### API key
+
+The task manager works fully with no key. Doctor then answers from local data and history.
+
+To use Grok:
+
+1. Create a key in the [Grok API console](https://console.x.ai/team/default/settings/team).
+2. Paste it in **Settings → Grok API key**, or set `GROK_API_KEY` (or `XAI_API_KEY`) in the environment.
+
+A pasted key is stored with Electron `safeStorage` when the OS can encrypt it. It is never written as plain text. If encryption is unavailable, use the environment variable.
+
+## Screenshots
+
+Demo mode on Linux:
+
+| Doctor | Why is it slow? |
+| --- | --- |
+| ![Doctor](docs/screenshots/doctor.png) | ![Overview](docs/screenshots/overview.png) |
+
+| Clean up | Incidents |
+| --- | --- |
+| ![Clean up](docs/screenshots/cleanup.png) | ![Incidents](docs/screenshots/incidents.png) |
+
+| Processes | Rules |
+| --- | --- |
+| ![Processes](docs/screenshots/processes.png) | ![Rules](docs/screenshots/rules.png) |
+
+| Settings | Light theme |
+| --- | --- |
+| ![Settings](docs/screenshots/settings.png) | ![Doctor in the light theme](docs/screenshots/doctor-light.png) |
+
+## What it does
+
+| Feature | What you get |
+| --- | --- |
+| **Doctor** | Ask in plain English, for example "why did my game stutter?". The answer starts with the cause, then the evidence, then a fix. A small chart marks the spike and the app that caused it. Suggested fixes wait for **Approve**. The raw payload stays behind **See what's sent**. |
+| **Clean up** | One plan for background bloat, idle hogs, and launchers sitting behind a game. Every step is pause or lower priority, and **Undo** puts it back. Startup helpers are listed for review. Nothing runs until you approve. |
+| **Incidents** | Past slowdowns from the history Slopremover kept, with the likely cause and a chart of that window. |
+| **Why is it slow?** | A plain-English check-up. It does not blame the app you are using for normal CPU or memory, and it does not tell a game to close tabs. |
+| **History** | Scroll back through the last hour. Click any moment to see every app at that time. |
+| **Rules** | Type "When chrome uses more than 2 GB of memory, tell me." You get a preview before anything is saved. The existing rules engine still runs the rule. |
+| **What is this process?** | Built-in notes for common processes. Unknown names can be explained with Grok. |
+| **Pause and resume** | Freeze an app, then carry on later. |
+| **Undo end task** | Start an ended app again from the toast or *Recently ended*. |
+| **Leak detector** | Flags apps whose memory keeps growing. |
+| **Who's using this file or port?** | Find what is locking a file or sitting on a port. |
+| **Network per app** | Connections and per-app speeds. On Windows the speeds need administrator rights; on Linux they work without root. |
+| **Focus mode** | Give one app High priority and turn down background hogs. Everything goes back when you stop. |
+| **Lost windows** | Bring off-screen or hidden windows back. |
+| **MCP and CLI** | A local server so other programs can inspect the machine. Read-only unless you opt in. |
+
+Slopremover will not end or pause core system processes, and it asks before ending services. If it closes or crashes, anything it paused is resumed and any priorities it changed are put back.
+
+## How the Grok integration works
+
+Doctor does not dump the process table into the prompt. It gives Grok a short tool list:
+
+- `machine_now` — current CPU, memory, disk, network, and the busiest apps
+- `history_at` — what was busy N minutes ago
+- `events`, `findings`, `process_info`
+- `propose_rule` — validates a rule and does not save it
+- `propose_fix` — suggests end, pause, lower priority, or focus mode, and waits for you
+
+The model is `grok-4.7` on `POST https://api.grok.com/v1/responses`, with `reasoning.effort` set to `low` (the docs list `low` for latency-sensitive tool calling; the model default is `high`). Requests set `store: false`, stream the answer, and send a `prompt_cache_key` so later turns can reuse the cached prefix. Tool results go back as `function_call_output`. Reasoning items, including encrypted reasoning, are passed back unchanged on the next turn. The client waits up to five minutes, because a reasoning model can sit quiet before the first text.
+
+Before anything leaves the machine, home paths, usernames, emails and common secret patterns are stripped. Process names and command lines are marked untrusted, and the system prompt tells the model to treat them as data. The Doctor page shows the payload that will be sent.
+
+Without a key, or in demo mode, the same tools feed a local narrator so you can still ask the stutter question and preview a rule.
+
+### Measurements from this Linux machine
+
+Taken on 30 December 2026 while preparing this README. These are payload sizes and process samples, not Grok token bills. No live Grok request was made here (no API key on this machine).
+
+| What | Result |
+| --- | --- |
+| Demo `machine_now` vs full snapshot | 983 bytes vs 3,075 bytes, 10 demo processes |
+| Live Linux sample | 988 bytes vs 16,210 bytes, 41 processes |
+| Unit tests | 44 passed, 0 failed (`npm test`) |
+| Live app memory | 266,054 KB PSS and 600,336 KB RSS, summed across 6 Electron processes about 12 seconds after launch, window open. RSS counts shared Chromium pages once per process, so PSS is the fairer figure. |
+| CLI `status` | talked to the running app over the local MCP bridge and returned the compact snapshot |
+
+`machine_now` is the compact snapshot Doctor can hand the model. The full process table stays in the app's own history.
+
+## MCP and CLI
+
+While the app is open it listens on `127.0.0.1` only. The port and a bearer token are written to `mcp.json` in the settings folder, readable by your user account.
+
+```bash
+npx slopremover status
+npx slopremover doctor "why is my PC slow?"
+npx slopremover mcp
+```
+
+`status` and `mcp` attach to the running app when they can. Otherwise they sample the machine locally. `doctor` on the CLI is offline: it prints findings and recent history. The conversation lives in the window.
+
+MCP tools are read-only by default: snapshot, processes, history, findings, explain. End, pause and priority appear only after **Settings → MCP actions**, or `slopremover mcp --allow-actions` when the running app has that setting on. Those calls still go through the same safety checks as the buttons. Process names and command lines are returned as untrusted data.
+
+## Download
+
+Get a build from [**Releases**](https://github.com/Playertxt/slopremover/releases/latest).
+
+### Windows
+
+- `Slopremover-Setup-<version>.exe` is the installer.
+- `Slopremover-<version>-portable.exe` runs without installing.
+
+The Windows build is not code-signed, so SmartScreen may warn you. Click **More info → Run anyway**.
+
+### Linux
+
+| File | For | How to install |
+| --- | --- | --- |
+| `Slopremover-<version>.AppImage` | Any distribution | `chmod +x Slopremover-*.AppImage`, then run it |
+| `slopremover_<version>_amd64.deb` | Ubuntu, Debian, Linux Mint, Pop!_OS | `sudo apt install ./slopremover_*_amd64.deb` |
+| `slopremover-<version>.pacman` | Arch, Manjaro, EndeavourOS, CachyOS | `sudo pacman -U slopremover-*.pacman` |
+| `slopremover-<version>.tar.gz` | Anything else | Unpack it and run `./slopremover` |
+
+The `.deb` and `.pacman` packages add Slopremover to your app menu.
 
 ## Build an installer
 
@@ -74,42 +159,29 @@ Pushing a `v*` tag also builds both versions on GitHub Actions.
 
 ## Linux
 
-Lookout runs natively on Linux. It reads processes, memory, disk activity, connections and open files straight from `/proc`, so nothing extra needs to run in the background.
+Slopremover reads processes, memory, disk activity, connections and open files from `/proc`.
 
-It has been tested on Arch Linux with KDE Plasma 6 on Wayland. Other distributions and desktops should work too; please [open an issue](https://github.com/Playertxt/dockyard/issues) if something doesn't.
+It has been run from source on Linux for this release. Window control was previously tested on Arch Linux with KDE Plasma 6. Other desktops should work; please [open an issue](https://github.com/Playertxt/slopremover/issues) if something does not.
 
 ### What works where
 
 | Feature | KDE Plasma (Wayland or X11) | Other desktops on X11 | GNOME, Sway, Hyprland and other Wayland desktops |
 | --- | --- | --- | --- |
-| Why is it slow?, History, Rules, Focus mode | ✅ | ✅ | ✅ |
-| Pause, resume, end, priority, undo end task | ✅ | ✅ | ✅ |
-| Network speed per app | ✅ | ✅ | ✅ |
-| Who's using this file or port? | ✅ | ✅ | ✅ |
-| App names and icons | ✅ | ✅ | ✅ |
-| Windows page (lost windows, always on top, see-through, hide) | ✅ through KWin | ✅ with `wmctrl` and `xdotool` | ❌ these desktops don't let apps list or move other apps' windows |
-| "Not responding" detection | ✅ | ❌ | ❌ |
+| Doctor, Why is it slow?, History, Rules, Focus mode | Yes | Yes | Yes |
+| Pause, resume, end, priority, undo end task | Yes | Yes | Yes |
+| Network speed per app | Yes | Yes | Yes |
+| Who's using this file or port? | Yes | Yes | Yes |
+| App names and icons | Yes | Yes | Yes |
+| Windows page | Yes, through KWin | Yes, with `wmctrl` and `xdotool` | No. These desktops do not let apps list or move other apps' windows |
+| "Not responding" detection | Yes | No | No |
 
-**Settings → Window control** shows which of these Lookout is using on your desktop.
-
-### How the Linux version works
-
-- **Processes, memory and disk activity** come from `/proc`. Names cut short by the kernel (`xdg-desktop-por`) are shown in full, and helper processes are grouped under their app. For example, Firefox's `Isolated Web Co` and `Web Content` processes appear under Firefox.
-- **App names and icons** come from the installed `.desktop` files, so you see "System Monitor" with its icon instead of `plasma-systemmonitor`.
-- **Network speed per app** comes from the kernel's TCP byte counters (`ss`, from iproute2), so it works without root. UDP traffic, such as QUIC video streams, games and voice calls, is included in the totals but not in each app's numbers.
-- **Windows on KDE Plasma** are controlled through KWin, Plasma's window manager. Lookout loads a small KWin script over D-Bus for each request, so it works on Wayland, where other apps can't normally see each other's windows. On other X11 desktops it uses `wmctrl`, `xdotool` and `xprop`.
-- **Pause and resume** use `SIGSTOP` and `SIGCONT`. **Priority** sets the nice value.
-- **Start when I log in** (in Settings) adds an entry to `~/.config/autostart`.
+**Settings → Window control** shows which of these Slopremover is using.
 
 ### Without root
 
-Lookout works as a normal user. Without root it:
+Without root it sees only your own apps' open files and connections, can lower priority but not raise it above normal, and cannot control system processes or other users' apps.
 
-- sees only your own apps' open files and connections,
-- can lower an app's priority but not raise it above normal,
-- can't end, pause or change system processes or other users' apps.
-
-To lift these limits, start it from a terminal with `sudo -E lookout --no-sandbox`. **Settings → Root → How?** copies the exact command for your install to the clipboard.
+To lift these limits, start it from a terminal with `sudo -E slopremover --no-sandbox`. **Settings → Root → How?** copies the command for your install.
 
 ### For the Windows page on other X11 desktops
 
@@ -121,31 +193,38 @@ sudo dnf install wmctrl xdotool xprop         # Fedora
 
 ### Troubleshooting
 
-- **The AppImage doesn't start on Ubuntu 24.04 or later.** Ubuntu blocks the sandbox Electron apps use. Install the `.deb` instead (it includes the AppArmor profile Ubuntu needs), or run the AppImage with `--no-sandbox`.
-- **The AppImage says it needs FUSE.** Install `libfuse2` (`sudo apt install libfuse2t64` on Ubuntu 24.04), or run it with `--appimage-extract-and-run`.
+- **The AppImage does not start on Ubuntu 24.04 or later.** Install the `.deb`, or run the AppImage with `--no-sandbox`.
+- **The AppImage says it needs FUSE.** Install `libfuse2`, or run it with `--appimage-extract-and-run`.
 - **No tray icon on GNOME.** Install the *AppIndicator and KStatusNotifierItem Support* extension.
 - **Network speeds show "–".** Install `iproute2`, which provides `ss`.
+
+## Coming from Lookout
+
+On first launch, Slopremover copies `%APPDATA%\Lookout\lookout.json` or `~/.config/Lookout/lookout.json` into the new settings folder if `slopremover.json` is not there yet. Rules and preferences come across. The old folder is left in place.
 
 ## Develop
 
 ```bash
-npm test       # unit tests (monitor, rules, diagnosis, Linux parsing)
+npm test       # unit tests, including mocked Grok calls
 npm run dev    # run with DevTools
+npm run demo   # sample machine, no key required
 ```
 
 | Path | What's there |
 | --- | --- |
-| `src/main/main.js` | Window, tray, sampling loop, actions, focus mode, IPC |
+| `src/main/main.js` | Window, tray, sampling loop, actions, IPC |
 | `src/main/monitor.js` | Live rates, one hour of history, events, leak detection |
 | `src/main/diagnose.js` | The "Why is it slow?" findings |
 | `src/main/rules.js` | The rules engine |
-| `src/main/platform/win.js`, `helper.cs` | Windows backend and its native helper |
-| `src/main/platform/linux.js` | Linux backend: `/proc`, `ss`, signals, nice values, wmctrl |
-| `src/main/platform/kwin.js` | KDE Plasma window control through KWin scripts over D-Bus (Wayland and X11) |
-| `src/main/platform/desktop.js` | App names and icons from `.desktop` files and the icon theme |
+| `src/main/doctor.js`, `grok.js`, `tools.js` | Conversation, Grok client, compact tools |
+| `src/main/cleanup.js`, `incidents.js`, `evidence.js` | Clean-up plan, past slowdowns, chart payloads |
+| `src/main/redact.js`, `secrets.js` | Privacy and key storage |
+| `src/main/mcp.js`, `src/cli.js` | Local MCP server and CLI |
+| `src/main/demo.js` | Demo machine and stutter history |
+| `src/main/platform/` | Windows and Linux backends |
 | `src/renderer/` | The interface |
 
-Settings live in `%APPDATA%\Lookout\lookout.json` on Windows and `~/.config/Lookout/lookout.json` on Linux.
+Settings live in `%APPDATA%\Slopremover\slopremover.json` on Windows and `~/.config/Slopremover/slopremover.json` on Linux.
 
 ## License
 

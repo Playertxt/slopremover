@@ -1,6 +1,6 @@
 'use strict';
-// Lookout: a task manager that explains, remembers and automates.
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, dialog, shell, screen, clipboard, nativeTheme } = require('electron');
+// Slopremover: a task manager that explains, remembers and automates.
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, Notification, dialog, shell, screen, clipboard, nativeTheme, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -10,32 +10,46 @@ const { Monitor } = require('./monitor');
 const { diagnose, fmtBytes } = require('./diagnose');
 const { RuleEngine, DEFAULT_RULES, describeRule } = require('./rules');
 const known = require('./known');
+const { migrate } = require('./migrate');
+const secrets = require('./secrets');
+const { createTools } = require('./tools');
+const doctor = require('./doctor');
+const demo = require('./demo');
+const { startHttp, wrapProc } = require('./mcp');
+const { validateRule } = require('./ruleparse');
+const { DEFAULT_MODEL, DEFAULT_EFFORT } = require('./grok');
+const cleanup = require('./cleanup');
+const { incidents } = require('./incidents');
 
 const argv = process.argv.slice(1);
 const flag = (name) => argv.some((a) => a === '--' + name || a.startsWith('--' + name + '='));
 const flagValue = (name) => { const a = argv.find((x) => x.startsWith('--' + name + '=')); return a ? a.split('=').slice(1).join('=') : null; };
+const DEMO = flag('demo') || !!process.env.SLOPREMOVER_DEMO;
+app.setName('Slopremover');
+// One spare renderer is wasted memory for a single-window app.
+app.commandLine.appendSwitch('disable-features', 'SpareRendererForSitePerProcess,Translate,MediaRouter');
 
 // Developer test harness: renders off-screen with its own settings folder and runs a script against the UI.
-const HARNESS = process.env.LOOKOUT_HARNESS ? path.resolve(process.env.LOOKOUT_HARNESS) : null;
-if (HARNESS) app.setPath('userData', path.join(app.getPath('temp'), 'lookout-harness'));
+const HARNESS = process.env.SLOPREMOVER_HARNESS ? path.resolve(process.env.SLOPREMOVER_HARNESS) : null;
+if (HARNESS) app.setPath('userData', path.join(app.getPath('temp'), 'slopremover-harness'));
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
-const DEBUG = !!process.env.LOOKOUT_DEBUG;
+const DEBUG = !!process.env.SLOPREMOVER_DEBUG;
 function dbg(...a) {
   if (!DEBUG) return;
   try { fs.appendFileSync(path.join(app.getPath('userData'), 'debug.log'), new Date().toISOString() + ' ' + a.map((x) => typeof x === 'string' ? x : JSON.stringify(x)).join(' ') + String.fromCharCode(10)); } catch (_) { /* ignore */ }
 }
 
 // ------------------------------------------------------------------ persistent state
-const DEFAULT_SETTINGS = { interval: 2, closeToTray: true, notifications: true, theme: 'system', startWithOS: false, confirmEnd: true };
+const DEFAULT_SETTINGS = { interval: 2, closeToTray: true, notifications: true, theme: 'system', startWithOS: false, confirmEnd: true, grokModel: DEFAULT_MODEL, reasoningEffort: DEFAULT_EFFORT, mcpAllowActions: false };
 let store = null;
 let storePath = '';
 let safetyPath = '';
 let saveTimer = null;
 
 function loadStore() {
-  storePath = path.join(app.getPath('userData'), 'lookout.json');
+  storePath = path.join(app.getPath('userData'), 'slopremover.json');
   safetyPath = path.join(app.getPath('userData'), 'safety.json');
   let s = {};
   try { s = JSON.parse(fs.readFileSync(storePath, 'utf8')); } catch (_) { /* first run */ }
@@ -44,7 +58,8 @@ function loadStore() {
     rules: Array.isArray(s.rules) ? s.rules : DEFAULT_RULES.map((r) => ({ ...r })),
     recent: Array.isArray(s.recent) ? s.recent.slice(0, 30) : [],
     focusPrefs: { lower: true, boost: true, pause: [], ...(s.focusPrefs || {}) },
-    describe: s.describe || {}
+    describe: s.describe || {},
+    explain: s.explain || {}
   };
 }
 
@@ -54,7 +69,7 @@ function saveStore(now) {
   if (now) write(); else saveTimer = setTimeout(write, 800);
 }
 
-// Anything Lookout changed that must be undone even after a crash.
+// Anything Slopremover changed that must be undone even after a crash.
 function saveSafety() {
   const data = {
     paused: [...paused.values()].map((p) => ({ pid: p.pid, start: p.start, name: p.name })),
@@ -87,6 +102,15 @@ let selfPids = new Set();
 let pendingRecovery = null;
 let resolvePlatformReady;
 const platformReady = new Promise((r) => { resolvePlatformReady = r; });
+let tools = null;
+let doctorHistory = [];
+let doctorCacheKey = 'sr-' + Date.now().toString(36);
+let mcpBridge = null;
+let demoReady = false;
+const pendingFixes = new Map();
+let foregroundApp = '';
+let foregroundAt = 0;
+let cleanupUndo = [];
 
 // ------------------------------------------------------------------ helpers
 const lc = (s) => String(s || '').toLowerCase();
@@ -231,9 +255,10 @@ async function tick() {
   clearTimeout(loopTimer);
   const started = Date.now();
   try {
-    const s = await platform.sample();
+    if (DEMO && !demoReady) { demo.backfill(monitor); demoReady = true; foregroundApp = 'game'; }
+    const s = DEMO ? demo.liveSample() : await platform.sample();
     // Pick up connection counters every tick when we can measure per-app speed.
-    if (s.admin || platform.caps.perAppNet === true || currentView === 'network') {
+    if (!DEMO && (s.admin || platform.caps.perAppNet === true || currentView === 'network')) {
       try {
         const c = await platform.connections();
         lastConns = { t: Date.now(), conns: c.conns, admin: c.admin };
@@ -254,7 +279,8 @@ async function tick() {
     if (focus.active) await maintainFocus();
     if (namesDirty || names.size === 0 || snap.n % 15 === 1) rebuildNames();
     if (snap.n % 5 === 1) describeNew();
-    if (snap.n % 15 === 0) { refreshDisks(); refreshSelfPids(); }
+    if (snap.n % 15 === 0) { if (DEMO) disks = demo.disks(); else refreshDisks(); refreshSelfPids(); }
+    if (snap.n % 4 === 0) refreshForeground();
     pushTick();
     updateTray();
   } catch (e) {
@@ -281,19 +307,19 @@ function pushTick() {
 
 function updateTray() {
   if (!tray) return;
-  tray.setToolTip(`Lookout - CPU ${Math.round(snap.cpu)}%, memory ${Math.round(snap.memPct)}%` + (paused.size ? `, ${paused.size} paused` : '') + (focus.active ? ', focus mode on' : ''));
+  tray.setToolTip(`Slopremover - CPU ${Math.round(snap.cpu)}%, memory ${Math.round(snap.memPct)}%` + (paused.size ? `, ${paused.size} paused` : '') + (focus.active ? ', focus mode on' : ''));
 }
 
 // ------------------------------------------------------------------ safety-checked actions
 function guard(p, action) {
   if (!p) return { ok: false, reason: 'That process has already ended.' };
   const prot = protection(p);
-  if (prot === 'self') return { ok: false, reason: "That's Lookout itself." };
+  if (prot === 'self') return { ok: false, reason: "That's Slopremover itself." };
   if (action === 'end' || action === 'endtree' || action === 'restart') {
-    if (prot === 'blocked') return { ok: false, reason: `${p.name} is a core part of the system. Ending it would crash your computer, so Lookout won't.` };
+    if (prot === 'blocked') return { ok: false, reason: `${p.name} is a core part of the system. Ending it would crash your computer, so Slopremover won't.` };
     if (prot === 'risky') return { ok: true, confirm: true };
   }
-  if (action === 'pause' && !canPause(p)) return { ok: false, reason: `Pausing ${p.name} would freeze your screen or desktop, so Lookout won't.` };
+  if (action === 'pause' && !canPause(p)) return { ok: false, reason: `Pausing ${p.name} would freeze your screen or desktop, so Slopremover won't.` };
   if (action === 'priority' && prot === 'blocked') return { ok: false, reason: `${p.name} is a core part of the system.` };
   return { ok: true };
 }
@@ -302,7 +328,7 @@ async function confirmRisky(list, verb) {
   const names = [...new Set(list.map((p) => p.name))].join(', ');
   const r = await dialog.showMessageBox(win, {
     type: 'warning', buttons: [verb, 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
-    title: 'Lookout', message: `${verb} ${names}?`,
+    title: 'Slopremover', message: `${verb} ${names}?`,
     detail: (list.some((p) => known.about(p.name)) ? known.about(list[0].name) + '\n\n' : '') + 'This is a system or service process. Ending it can close other apps, sign you out, or need a restart to fix.'
   });
   return r.response === 0;
@@ -338,6 +364,7 @@ function addRecent(procs, launches, how) {
 }
 
 async function endProcs(procs, { tree = false, how = 'you', silent = false } = {}) {
+  if (DEMO) return { ok: false, reason: 'Demo mode does not change real processes.' };
   procs = procs.filter(Boolean);
   if (!procs.length) return { ok: false, reason: 'Nothing to end.' };
   for (const p of procs) {
@@ -379,6 +406,7 @@ async function relaunch(id) {
 }
 
 async function pauseProcs(procs, by = 'you') {
+  if (DEMO) return { ok: false, reason: 'Demo mode does not change real processes.' };
   let ok = 0, reason = '';
   for (const p of procs) {
     const g = guard(p, 'pause');
@@ -417,6 +445,7 @@ async function resumeAll() {
 }
 
 async function setPriorityProcs(procs, level, by = 'you') {
+  if (DEMO) return { ok: false, reason: 'Demo mode does not change real processes.' };
   let ok = 0, reason = '';
   for (const p of procs) {
     const g = guard(p, 'priority');
@@ -434,7 +463,7 @@ async function restartProcs(procs) {
   if (!r.ok) return r;
   await new Promise((res) => setTimeout(res, 1500));
   if (r.undo) return relaunch(r.undo);
-  return { ok: false, reason: "It ended, but Lookout couldn't find how to start it again." };
+  return { ok: false, reason: "It ended, but Slopremover couldn't find how to start it again." };
 }
 
 // ------------------------------------------------------------------ rules
@@ -471,7 +500,7 @@ async function runRules() {
         if (safe.length) {
           const res = await endProcs(safe, { how: 'rule', silent: true });
           what = res.ok ? `Ended ${display}` : `Tried to end ${display}: ${res.reason}`;
-          if (res.ok) notify(`Lookout ended ${display}`, describeRule(r) + ' You can start it again from Recently ended.', null);
+          if (res.ok) notify(`Slopremover ended ${display}`, describeRule(r) + ' You can start it again from Recently ended.', null);
         }
       }
     } catch (e) { what = 'Rule failed: ' + e.message; }
@@ -489,6 +518,7 @@ function focusSummary() {
 }
 
 async function startFocus(opts) {
+  if (DEMO) return { ok: false, reason: 'Demo mode does not change real processes.', active: false };
   if (focus.active) await stopFocus();
   focus.active = true;
   focus.app = opts.app;
@@ -571,7 +601,7 @@ async function recoverFromCrash() {
     if (cur && Math.abs((cur.start || 0) - (p.start || 0)) < 2000) { await platform.setPriority(p.pid, p.priority); n++; }
   }
   saveSafety();
-  if (n) monitor.log('recover', { text: `Undid ${n} leftover change${n === 1 ? '' : 's'} from last time Lookout closed unexpectedly` });
+  if (n) monitor.log('recover', { text: `Undid ${n} leftover change${n === 1 ? '' : 's'} from last time Slopremover closed unexpectedly` });
 }
 
 // ------------------------------------------------------------------ network
@@ -614,14 +644,14 @@ async function networkView() {
 // ------------------------------------------------------------------ window & tray
 function themeBg() {
   const dark = store.settings.theme === 'dark' || (store.settings.theme === 'system' && nativeTheme.shouldUseDarkColors);
-  return dark ? '#0f1216' : '#f5f6f8';
+  return dark ? '#0c1614' : '#e6eeeb';
 }
 
 function createWindow(show) {
   win = new BrowserWindow({
     width: 1240, height: 800, minWidth: 940, minHeight: 600, show: false, backgroundColor: themeBg(), autoHideMenuBar: true,
-    title: 'Lookout', icon: path.join(__dirname, '..', 'assets', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, '..', 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, offscreen: !!HARNESS }
+    title: 'Slopremover', icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, '..', 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: true, offscreen: !!HARNESS }
   });
   if (HARNESS) {
     show = false;
@@ -657,15 +687,15 @@ function showWindow(view) {
 function createTray() {
   const img = nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'icon.png')).resize({ width: 16, height: 16 });
   tray = new Tray(img);
-  tray.setToolTip('Lookout');
+  tray.setToolTip('Slopremover');
   const menu = () => Menu.buildFromTemplate([
-    { label: 'Open Lookout', click: () => showWindow() },
+    { label: 'Open Slopremover', click: () => showWindow() },
     { label: 'Why is my PC slow?', click: () => showWindow('overview') },
     { type: 'separator' },
     { label: focus.active ? 'Turn off focus mode' : 'Focus mode…', click: () => (focus.active ? stopFocus() : showWindow('focus')) },
     { label: `Resume everything paused (${paused.size})`, enabled: paused.size > 0, click: () => resumeAll() },
     { type: 'separator' },
-    { label: 'Quit Lookout', click: () => { quitting = true; app.quit(); } }
+    { label: 'Quit Slopremover', click: () => { quitting = true; app.quit(); } }
   ]);
   tray.on('click', () => showWindow());
   tray.on('right-click', () => tray.popUpContextMenu(menu()));
@@ -681,16 +711,16 @@ function restartAsAdmin() {
     const { spawn } = require('child_process');
     const child = spawn('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true });
     child.on('exit', (code) => {
-      if (code === 0) { quitting = true; app.releaseSingleInstanceLock(); setTimeout(() => app.quit(), 300); } else toast('Lookout is still running without administrator rights.');
+      if (code === 0) { quitting = true; app.releaseSingleInstanceLock(); setTimeout(() => app.quit(), 300); } else toast('Slopremover is still running without administrator rights.');
     });
     return { ok: true };
   }
   const cmd = linuxCommand(true);
   clipboard.writeText(cmd);
-  return { ok: false, reason: `Quit Lookout, then run this in a terminal (it's on your clipboard): ${cmd}` };
+  return { ok: false, reason: `Quit Slopremover, then run this in a terminal (it's on your clipboard): ${cmd}` };
 }
 
-// How Lookout was started, as a shell command (AppImage, installed package or source checkout).
+// How Slopremover was started, as a shell command (AppImage, installed package or source checkout).
 function linuxCommand(asRoot, forDesktopFile) {
   // .desktop Exec= lines only understand double quotes.
   const q = forDesktopFile
@@ -704,17 +734,135 @@ function linuxCommand(asRoot, forDesktopFile) {
 // Linux has no login-item API: write (or remove) an XDG autostart entry.
 function setLinuxAutostart(on) {
   const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart');
-  const file = path.join(dir, 'lookout.desktop');
+  const file = path.join(dir, 'slopremover.desktop');
   try {
     if (!on) { if (fs.existsSync(file)) fs.unlinkSync(file); return true; }
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, ['[Desktop Entry]', 'Type=Application', 'Name=Lookout', 'Comment=Task manager that explains what is slowing your PC down',
-      `Exec=${linuxCommand(false, true)} --hidden`, 'Icon=lookout', 'Terminal=false', 'X-GNOME-Autostart-enabled=true', ''].join('\n'));
+    fs.writeFileSync(file, ['[Desktop Entry]', 'Type=Application', 'Name=Slopremover', 'Comment=Task manager that explains what is slowing your PC down',
+      `Exec=${linuxCommand(false, true)} --hidden`, 'Icon=slopremover', 'Terminal=false', 'X-GNOME-Autostart-enabled=true', ''].join('\n'));
     return true;
   } catch (e) { dbg('autostart failed', e.message); return false; }
 }
 
+function readAutostart() {
+  if (DEMO) return demo.autostart();
+  const out = [];
+  try {
+    if (process.platform === 'linux') {
+      const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'autostart');
+      for (const f of fs.readdirSync(dir)) {
+        if (f.endsWith('.desktop')) out.push({ name: f.replace(/\.desktop$/, ''), path: path.join(dir, f) });
+      }
+    }
+  } catch (_) { /* no autostart folder */ }
+  return out;
+}
+
+function cleanupPlan() {
+  return { ...cleanup.plan({
+    snap, monitor, displayName: (k) => names.get(k) || k, protection, foreground: foregroundApp, autostart: readAutostart()
+  }), canUndo: cleanupUndo.length > 0 };
+}
+
+async function applyCleanup(ids) {
+  if (DEMO) return { ok: false, reason: 'Demo mode does not change real processes.' };
+  const plan = cleanupPlan();
+  const want = new Set(ids || plan.items.map((i) => i.id));
+  const done = [];
+  for (const item of plan.items) {
+    if (!want.has(item.id)) continue;
+    const procs = appProcs(item.app).filter((p) => !p.self);
+    if (!procs.length) continue;
+    let r;
+    if (item.action === 'pause') r = await pauseProcs(procs.filter(canPause));
+    else if (item.action === 'lower') r = await setPriorityProcs(procs, 'idle');
+    else continue;
+    if (r && r.ok) {
+      done.push(item);
+      cleanupUndo.push({ app: item.app, action: item.action, prev: procs.map((p) => ({ pid: p.pid, k: p.k, priority: p.priority || 'normal' })) });
+    }
+  }
+  return { ok: true, done: done.length, undo: cleanupUndo.length };
+}
+
+async function undoCleanup() {
+  if (DEMO) return { ok: false, reason: 'Demo mode does not change real processes.' };
+  const list = cleanupUndo.splice(0);
+  for (const step of list.reverse()) {
+    const procs = appProcs(step.app);
+    if (step.action === 'pause') await resumeProcs(procs);
+    else if (step.action === 'lower') {
+      for (const prev of step.prev) {
+        const p = findProc(prev.pid, prev.k);
+        if (p) await setPriorityProcs([p], prev.priority || 'normal');
+      }
+    }
+  }
+  return { ok: true };
+}
+
+async function refreshForeground() {
+  if (DEMO) { foregroundApp = 'game'; return; }
+  if (Date.now() - foregroundAt < 8000) return;
+  foregroundAt = Date.now();
+  try {
+    if (!platform.windows) return;
+    const w = await platform.windows(false);
+    const hit = (w.windows || []).find((x) => x.id === w.foreground);
+    if (!hit || !hit.pid || !snap) { foregroundApp = ''; return; }
+    const p = snap.procs.find((x) => x.pid === hit.pid);
+    foregroundApp = p ? p.app : '';
+  } catch (_) { foregroundApp = ''; }
+}
+
 // ------------------------------------------------------------------ IPC
+function currentKey() {
+  const found = secrets.resolveKey(app.getPath('userData'), safeStorage);
+  return found ? found.key : '';
+}
+
+function ensureTools() {
+  if (tools) return tools;
+  tools = createTools({
+    getSnap: () => snap,
+    monitor,
+    displayName: (k) => names.get(k),
+    disks: () => disks,
+    uptime: () => os.uptime(),
+    pausedCount: () => paused.size,
+    protection,
+    foreground: () => foregroundApp,
+    onFix: (item) => { pendingFixes.set(item.id, item); send('doctor', { type: 'fix', item }); }
+  });
+  return tools;
+}
+
+function mcpApi() {
+  return {
+    version: app.getVersion(),
+    snapshot: async () => ensureTools().machineNow(),
+    processes: async (limit) => {
+      if (!snap) return [];
+      return snap.procs.slice().sort((a, b) => b.cpu - a.cpu).slice(0, limit || 15).map(wrapProc);
+    },
+    history: async (minutes, metric) => ensureTools().historyAt({ minutes_ago: minutes, metric }),
+    findings: async () => ensureTools().findings(),
+    explain: async (name) => ({ name, about: known.about(name) || null, info: await ensureTools().processInfo({ name }) }),
+    end: async (pid) => endProcs([findProc(pid)].filter(Boolean)),
+    pause: async (pid) => pauseProcs([findProc(pid)].filter(Boolean)),
+    priority: async (pid, level) => setPriorityProcs([findProc(pid)].filter(Boolean), level || 'idle')
+  };
+}
+
+async function startMcpBridge() {
+  try {
+    mcpBridge = await startHttp(mcpApi(), { allowActions: !!store.settings.mcpAllowActions });
+    const mcpFile = path.join(app.getPath('userData'), 'mcp.json');
+    fs.writeFileSync(mcpFile, JSON.stringify({ port: mcpBridge.port, token: mcpBridge.token }), { mode: 0o600 });
+    try { fs.chmodSync(mcpFile, 0o600); } catch (_) { /* Windows ignores mode */ }
+  } catch (e) { dbg('mcp failed', e.message); }
+}
+
 function handle(channel, fn) {
   ipcMain.handle(channel, async (_e, data) => {
     try { return await fn(data || {}); } catch (e) { dbg(channel, 'failed', e.stack || e.message); return { ok: false, reason: e.message }; }
@@ -726,7 +874,7 @@ function registerIpc() {
     ...(process.platform === 'linux' ? await platformReady : {}),
     platform: process.platform, caps: platform.caps, settings: store.settings, rules: store.rules, recent: store.recent,
     focus: focusSummary(), focusPrefs: store.focusPrefs, names: Object.fromEntries(names), version: app.getVersion(),
-    view: flagValue('view') || ''
+    view: flagValue('view') || '', demo: DEMO, grok: secrets.keyStatus(app.getPath('userData'), safeStorage)
   }));
 
   handle('view', ({ view }) => { currentView = view; return { ok: true }; });
@@ -741,7 +889,7 @@ function registerIpc() {
       case 'pause': return pauseProcs([p]);
       case 'resume': return resumeProcs([p]);
       case 'priority': return setPriorityProcs([p], level);
-      case 'open': if (p.exe) shell.showItemInFolder(p.exe); return { ok: !!p.exe, reason: p.exe ? undefined : 'Lookout can\'t see where this program lives (it may belong to the system).' };
+      case 'open': if (p.exe) shell.showItemInFolder(p.exe); return { ok: !!p.exe, reason: p.exe ? undefined : 'Slopremover can\'t see where this program lives (it may belong to the system).' };
       case 'search': shell.openExternal('https://www.bing.com/search?q=' + encodeURIComponent(`"${p.name}" process`)); return { ok: true };
       case 'copy': {
         let d = null;
@@ -860,12 +1008,13 @@ function registerIpc() {
 
   handle('diagnose', () => {
     if (!snap) return { findings: [], ready: false };
+    if (DEMO) foregroundApp = 'game';
     return {
       ready: true,
-      findings: diagnose({ monitor, snap, displayName: (k) => names.get(k), disks, uptime: os.uptime(), paused: paused.size }),
+      findings: diagnose({ monitor, snap, displayName: (k) => names.get(k), disks, uptime: DEMO ? 3 * 3600 : os.uptime(), paused: paused.size, foreground: foregroundApp }),
       sys: { cpu: snap.cpu, memPct: snap.memPct, memUsed: snap.memUsed, memTotal: snap.memTotal, rx: snap.rxRate, tx: snap.txRate, io: snap.ioRate,
         procs: snap.procs.length, threads: snap.procs.reduce((s, p) => s + (p.threads || 0), 0), handles: snap.procs.reduce((s, p) => s + (p.handles || 0), 0),
-        uptime: os.uptime(), cpus: snap.cpus, cpuModel: (os.cpus()[0] || {}).model || '', disks },
+        uptime: DEMO ? 3 * 3600 : os.uptime(), cpus: snap.cpus, cpuModel: DEMO ? 'Demo 8-thread CPU' : ((os.cpus()[0] || {}).model || ''), disks },
       spark: { cpu: monitor.timeline('cpu', 300, { top: 0, maxPoints: 150 }), mem: monitor.timeline('mem', 300, { top: 0, maxPoints: 150 }),
         net: monitor.timeline('net', 300, { top: 0, maxPoints: 150 }), io: monitor.timeline('io', 300, { top: 0, maxPoints: 150 }) }
     };
@@ -910,6 +1059,10 @@ function registerIpc() {
       store.settings.startWithOS = false;
     }
     if ('theme' in patch) nativeTheme.themeSource = store.settings.theme === 'system' ? 'system' : store.settings.theme;
+    if ('mcpAllowActions' in patch && mcpBridge && mcpBridge.server) {
+      try { mcpBridge.server.close(); } catch (_) { /* ignore */ }
+      startMcpBridge();
+    }
     saveStore();
     send('settings', store.settings);
     return { ok: true, settings: store.settings };
@@ -918,6 +1071,68 @@ function registerIpc() {
   handle('admin:restart', () => restartAsAdmin());
   handle('open:external', ({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { ok: true }; });
   handle('copy', ({ text }) => { clipboard.writeText(String(text || '')); return { ok: true }; });
+
+  handle('grok:status', () => ({ ...secrets.keyStatus(app.getPath('userData'), safeStorage), demo: DEMO, model: store.settings.grokModel, effort: store.settings.reasoningEffort }));
+  handle('grok:key', ({ key, clear }) => {
+    if (secrets.envKey()) return { ok: false, reason: 'A key is already set in the environment (' + secrets.envKey().name + ').' };
+    return secrets.saveStored(app.getPath('userData'), safeStorage, clear ? '' : key);
+  });
+  handle('doctor:ask', async ({ question }) => {
+    const t = ensureTools();
+    const result = await doctor.ask(question, {
+      apiKey: currentKey(), demo: DEMO, tools: t, cacheKey: doctorCacheKey, history: doctorHistory,
+      model: store.settings.grokModel, effort: store.settings.reasoningEffort,
+      monitor, displayName: (k) => names.get(k) || k, cleanup: () => cleanupPlan(),
+      onText: (delta) => send('doctor', { type: 'delta', delta }),
+      onTool: (name) => send('doctor', { type: 'tool', name })
+    });
+    if (result.trace && result.trace.length) {
+      doctorHistory = result.trace;
+      if (doctorHistory.length > 40) {
+        let cut = doctorHistory.length - 40;
+        while (cut < doctorHistory.length && doctorHistory[cut].role !== 'user') cut++;
+        doctorHistory = doctorHistory.slice(cut);
+      }
+    }
+    else {
+      doctorHistory.push({ role: 'user', content: String(question || '') });
+      doctorHistory.push({ role: 'assistant', content: result.text || '' });
+      if (doctorHistory.length > 16) doctorHistory = doctorHistory.slice(-16);
+    }
+    return { ok: true, ...result, fixes: [...pendingFixes.values()].filter((f) => !f.approved) };
+  });
+  handle('doctor:explain', async ({ name }) => {
+    const key = String(name || '').toLowerCase();
+    if (store.explain[key]) return { ok: true, text: store.explain[key], source: 'cache' };
+    const r = await doctor.explainProcess(name, { apiKey: currentKey(), tools: ensureTools(), cacheKey: doctorCacheKey, model: store.settings.grokModel, effort: store.settings.reasoningEffort });
+    if (r.source === 'grok' && r.text) { store.explain[key] = r.text; saveStore(); }
+    return { ok: true, ...r };
+  });
+  handle('doctor:rule', async ({ text }) => doctor.draftRule(text, { apiKey: currentKey(), tools: ensureTools(), cacheKey: doctorCacheKey, model: store.settings.grokModel, effort: store.settings.reasoningEffort }));
+  handle('doctor:approve', async ({ id }) => {
+    const fix = pendingFixes.get(id);
+    if (!fix) return { ok: false, reason: 'That suggestion expired.' };
+    const procs = appProcs(String(fix.app).toLowerCase()).filter((p) => !p.self);
+    const named = procs.length ? procs : (snap ? snap.procs.filter((p) => p.name.toLowerCase() === String(fix.app).toLowerCase() || p.app === String(fix.app).toLowerCase()) : []);
+    if (!named.length && fix.action !== 'focus') return { ok: false, reason: 'That app is no longer running.' };
+    let r;
+    if (fix.action === 'end') r = await endProcs(named);
+    else if (fix.action === 'pause') r = await pauseProcs(named.filter(canPause));
+    else if (fix.action === 'lower') r = await setPriorityProcs(named, 'idle');
+    else if (fix.action === 'focus') r = await startFocus({ app: named[0] ? named[0].app : String(fix.app).toLowerCase(), boost: true, lower: true, pause: [] });
+    else r = { ok: false, reason: 'Unknown fix.' };
+    if (r && (r.ok || r.active)) { fix.approved = true; pendingFixes.delete(id); }
+    return r && r.active !== undefined ? { ok: true, ...r } : r;
+  });
+  handle('doctor:dismiss', ({ id }) => { pendingFixes.delete(id); return { ok: true }; });
+  handle('cleanup:plan', () => cleanupPlan());
+  handle('cleanup:apply', async ({ ids }) => applyCleanup(ids));
+  handle('cleanup:undo', async () => undoCleanup());
+  handle('incidents:list', () => ({ ok: true, items: incidents(monitor, { displayName: (k) => names.get(k) || k }) }));
+  handle('rules:validate', ({ rule }) => {
+    const v = validateRule(rule);
+    return v.ok ? { ok: true, rule: v.rule, preview: describeRule(v.rule) } : v;
+  });
 }
 
 // ------------------------------------------------------------------ lifecycle
@@ -928,7 +1143,8 @@ app.on('second-instance', (_e, args) => {
 
 app.whenReady().then(async () => {
   if (flag('quit')) { app.quit(); return; }
-  if (process.platform === 'win32') app.setAppUserModelId('app.lookout.taskmanager');
+  if (process.platform === 'win32') app.setAppUserModelId('app.slopremover.taskmanager');
+  if (!HARNESS) migrate({ userData: app.getPath('userData') });
   loadStore();
   nativeTheme.themeSource = store.settings.theme === 'system' ? 'system' : store.settings.theme;
   try { pendingRecovery = JSON.parse(fs.readFileSync(safetyPath, 'utf8')); } catch (_) { pendingRecovery = null; }
@@ -945,8 +1161,9 @@ app.whenReady().then(async () => {
     screen.on('display-added', upd); screen.on('display-removed', upd); screen.on('display-metrics-changed', upd);
   }
   refreshSelfPids();
-  refreshDisks();
+  if (DEMO) disks = demo.disks(); else refreshDisks();
   monitor.onEvent = (e) => send('event', e);
+  startMcpBridge();
   tick();
 });
 
@@ -963,6 +1180,8 @@ app.on('before-quit', (e) => {
     try { await platform.unhideAll(); } catch (_) { /* ignore */ }
     saveSafety();
     saveStore(true);
+    try { fs.unlinkSync(path.join(app.getPath('userData'), 'mcp.json')); } catch (_) { /* ignore */ }
+    if (mcpBridge && mcpBridge.server) try { mcpBridge.server.close(); } catch (_) { /* ignore */ }
     platform.quit();
     setTimeout(() => app.quit(), 300);
   })();

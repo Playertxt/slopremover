@@ -1,15 +1,18 @@
 {
-  "name": "lookout",
-  "productName": "Lookout",
-  "version": "1.1.0",
-  "description": "A task manager that tells you why your PC is slow, remembers the last hour, finds lost windows and locked files, and runs rules for you.",
+  "name": "slopremover",
+  "productName": "Slopremover",
+  "version": "2.0.0",
+  "description": "A Grok-powered PC doctor and task manager: live diagnosis, history, rules, and guarded fixes.",
   "main": "src/main/main.js",
+  "bin": { "slopremover": "src/cli.js" },
   "author": "Playertxt",
   "license": "MIT",
-  "homepage": "https://github.com/Playertxt/dockyard",
+  "homepage": "https://github.com/Playertxt/slopremover",
   "scripts": {
     "start": "electron .",
+    "demo": "electron . --demo",
     "dev": "electron . --dev",
+    "cli": "node src/cli.js",
     "test": "node test/run-tests.js",
     "icons": "electron build/make-icon.js",
     "dist:win": "electron-builder --win",
@@ -18,21 +21,21 @@
     "dist:linux-appimage": "electron-builder --linux AppImage"
   },
   "build": {
-    "appId": "app.lookout.taskmanager",
-    "productName": "Lookout",
+    "appId": "app.slopremover.taskmanager",
+    "productName": "Slopremover",
     "directories": { "output": "dist", "buildResources": "build" },
     "files": ["src/**/*", "package.json"],
     "win": { "icon": "build/icon.png", "target": ["nsis", "portable"] },
-    "nsis": { "artifactName": "Lookout-Setup-${version}.exe", "oneClick": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "shortcutName": "Lookout" },
-    "portable": { "artifactName": "Lookout-${version}-portable.exe" },
+    "nsis": { "artifactName": "Slopremover-Setup-${version}.exe", "oneClick": false, "allowToChangeInstallationDirectory": true, "createDesktopShortcut": true, "shortcutName": "Slopremover" },
+    "portable": { "artifactName": "Slopremover-${version}-portable.exe" },
     "linux": {
       "icon": "build/icon.png",
-      "executableName": "lookout",
+      "executableName": "slopremover",
       "category": "System",
       "target": ["AppImage", "deb", "pacman", "tar.gz"],
-      "synopsis": "A task manager that explains what's slowing your PC down",
+      "synopsis": "A Grok-powered PC doctor and task manager",
       "maintainer": "Playertxt <noreply@github.com>",
-      "desktop": { "entry": { "Name": "Lookout", "GenericName": "Task Manager", "Comment": "See what's slowing your PC down", "Keywords": "task;manager;process;monitor;system;kill;", "StartupWMClass": "Lookout" } }
+      "desktop": { "entry": { "Name": "Slopremover", "GenericName": "PC Doctor", "Comment": "Ask why your PC is slow, then fix it with approval", "Keywords": "task;manager;process;monitor;system;doctor;grok;", "StartupWMClass": "Slopremover" } }
     },
     "deb": { "recommends": ["iproute2", "wmctrl", "xdotool", "x11-utils"] },
     "pacman": { "depends": ["c-ares", "gtk3", "libxss", "nss", "alsa-lib", "iproute2"] }

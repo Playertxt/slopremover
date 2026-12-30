@@ -103,7 +103,7 @@ test('memory rule adds up all processes of an app', () => {
   assert.strictEqual(a.length, 1);
   assert.strictEqual(a[0].procs.length, 3);
 });
-test('start rule ignores apps already running when Lookout opens', () => {
+test('start rule ignores apps already running when Slopremover opens', () => {
   const r = new RuleEngine();
   r.setRules([{ id: 's', enabled: true, target: 'game.exe', cond: 'start', action: 'priority', level: 'high' }]);
   const g = { pid: 1, k: '1:1', name: 'game.exe', app: 'game.exe', cpu: 0, mem: 0 };
@@ -125,10 +125,10 @@ test('"while" rule acts while the other app runs and undoes afterwards', () => {
   assert.strictEqual(off.length, 1);
   assert.strictEqual(off[0].kind, 'resume');
 });
-test('rules never act on Lookout itself', () => {
+test('rules never act on Slopremover itself', () => {
   const r = new RuleEngine();
   r.setRules([{ id: 'm', enabled: true, target: '*', cond: 'mem', value: 1, action: 'end' }]);
-  assert.strictEqual(r.evaluate({ t: 0, procs: [{ pid: 1, k: '1', name: 'lookout.exe', app: 'lookout.exe', cpu: 0, mem: GB, self: true }] }).length, 0);
+  assert.strictEqual(r.evaluate({ t: 0, procs: [{ pid: 1, k: '1', name: 'slopremover.exe', app: 'slopremover.exe', cpu: 0, mem: GB, self: true }] }).length, 0);
 });
 test('describeRule reads like a sentence', () => {
   assert.strictEqual(describeRule({ target: '*', cond: 'mem', value: 2048, action: 'notify' }), 'When any app uses more than 2 GB of memory, tell me.');
@@ -149,6 +149,31 @@ test('flags a CPU hog, a memory hog and a hung app', () => {
   assert.ok(ids.includes('disk-C:'), ids.join());
   assert.ok(ids.includes('uptime'), ids.join());
   assert.strictEqual(f[0].sev, 'bad');
+});
+test('does not flag the focused game or tell it to close tabs', () => {
+  const m = new Monitor({ capacity: 80 });
+  let snap;
+  for (let i = 0; i < 20; i++) {
+    snap = m.ingest(sample(i * 2000, [
+      proc(1, 'game', { cpu: 42, mem: 4 * GB, windows: 1, title: 'Demo Game' }),
+      proc(2, 'chrome', { cpu: 4, mem: 1.2 * GB, windows: 2 })
+    ], { cpu: 48, memUsed: 10 * GB }));
+  }
+  const f = diagnose({ monitor: m, snap, displayName: (k) => k, disks: [], uptime: 3600, paused: 0, foreground: 'game' });
+  const ids = f.map((x) => x.id);
+  assert.ok(!ids.includes('cpu-app-game'), ids.join());
+  assert.ok(!ids.includes('mem-app-game'), ids.join());
+  assert.ok(!f.some((x) => /close tabs/i.test(x.detail) && x.app === 'game'), JSON.stringify(f));
+});
+test('tells a browser, not a game, to close tabs', () => {
+  const m = new Monitor({ capacity: 40 });
+  let snap;
+  for (let i = 0; i < 8; i++) snap = m.ingest(sample(i * 2000, [proc(1, 'chrome', { mem: 5 * GB, windows: 3 }), proc(2, 'game', { mem: 4 * GB, windows: 1 })]));
+  const f = diagnose({ monitor: m, snap, displayName: (k) => k, disks: [], uptime: 100, paused: 0 });
+  const chrome = f.find((x) => x.id === 'mem-app-chrome');
+  const game = f.find((x) => x.id === 'mem-app-game');
+  assert.ok(chrome && /tabs/i.test(chrome.detail), chrome && chrome.detail);
+  assert.ok(game && !/tabs/i.test(game.detail), game && game.detail);
 });
 test('says all is well when nothing is wrong', () => {
   const m = new Monitor({ capacity: 50 });
@@ -253,5 +278,12 @@ test('core Linux processes are blocked and explained', () => {
   assert.ok(known.about('kwin_wayland'));
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+async function testAsync(name, fn) {
+  try { await fn(); passed++; console.log('  ok  ' + name); } catch (e) { failed++; console.log('  FAIL ' + name + '\n       ' + (e.stack || e.message).split('\n').slice(0, 3).join('\n       ')); }
+}
+
+(async () => {
+  await require('./grok-tests')(test, testAsync);
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();

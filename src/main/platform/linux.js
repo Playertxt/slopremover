@@ -373,7 +373,7 @@ class LinuxPlatform {
     }
     for (const id of this.hidden) {
       if (list.some((w) => w.id === id)) continue;
-      list.push({ id, title: '(hidden by Lookout)', pid: 0, exe: '', cls: '', visible: false, ours: true, taskbar: false, appLike: true,
+      list.push({ id, title: '(hidden by Slopremover)', pid: 0, exe: '', cls: '', visible: false, ours: true, taskbar: false, appLike: true,
         minimized: false, maximized: false, topmost: false, hung: false, offscreen: false, alpha: 255, x: 0, y: 0, w: 0, h: 0 });
     }
     return { foreground: 0, windows: list };
@@ -394,7 +394,7 @@ class LinuxPlatform {
       let exe = '';
       exe = readExe(w.pid);
       list.push({
-        id: w.id, title: ours && !w.title ? '(hidden by Lookout)' : w.title, pid: w.pid, exe, cls: w.cls, visible: !ours, ours,
+        id: w.id, title: ours && !w.title ? '(hidden by Slopremover)' : w.title, pid: w.pid, exe, cls: w.cls, visible: !ours, ours,
         taskbar: !w.skipTaskbar && appLike, appLike, minimized: w.minimized, maximized: w.max, topmost: w.keepAbove, hung: w.hung,
         offscreen: !w.minimized && !w.full && this._offscreen(w), alpha: Math.round((w.opacity == null ? 1 : w.opacity) * 255),
         x: w.x, y: w.y, w: w.w, h: w.h
@@ -492,7 +492,7 @@ class LinuxPlatform {
   }
 
   async kill(pid) {
-    if (this.excluded.has(pid)) return { ok: false, reason: "Lookout won't end itself." };
+    if (this.excluded.has(pid)) return { ok: false, reason: "Slopremover won't end itself." };
     const r = this._signal(pid, 'SIGTERM');
     if (!r.ok) return r;
     await new Promise((res) => setTimeout(res, 1500));
@@ -535,7 +535,7 @@ class LinuxPlatform {
   }
 
   async suspend(pid) {
-    if (this.excluded.has(pid)) return { ok: false, reason: "Lookout won't pause itself." };
+    if (this.excluded.has(pid)) return { ok: false, reason: "Slopremover won't pause itself." };
     const r = this._signal(pid, 'SIGSTOP');
     if (r.ok) this.suspended.add(pid);
     return r;

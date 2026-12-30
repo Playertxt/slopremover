@@ -1,4 +1,4 @@
-// Lookout Windows helper.
+// Slopremover Windows helper.
 // Compiled at runtime by PowerShell (Add-Type) and driven over stdin/stdout.
 // Protocol: one request per line  "<reqId> <command> <arg1> <arg2> ..."   (text args are base64 UTF-8)
 //           one response per line "<reqId> <json>"
@@ -11,7 +11,7 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 
-namespace Lookout
+namespace Slopremover
 {
     public static class Helper
     {
@@ -495,7 +495,7 @@ namespace Lookout
         static string Kill(uint pid)
         {
             if (pid == 0 || pid == 4) return Err("That's a core Windows process.");
-            if (excludedPids.Contains(pid)) return Err("Lookout won't end itself.");
+            if (excludedPids.Contains(pid)) return Err("Slopremover won't end itself.");
             IntPtr h = OpenProcess(0x1, false, pid); // PROCESS_TERMINATE
             if (h == IntPtr.Zero) return Err("Access denied. Try Restart as administrator.");
             bool ok = TerminateProcess(h, 1);
@@ -557,7 +557,7 @@ namespace Lookout
 
         static string Suspend(uint pid, bool suspend)
         {
-            if (excludedPids.Contains(pid)) return Err("Lookout won't pause itself.");
+            if (excludedPids.Contains(pid)) return Err("Slopremover won't pause itself.");
             IntPtr h = OpenProcess(0x800, false, pid); // PROCESS_SUSPEND_RESUME
             if (h == IntPtr.Zero) return Err("Access denied.");
             int st = suspend ? NtSuspendProcess(h) : NtResumeProcess(h);
@@ -999,7 +999,7 @@ namespace Lookout
                         bool want = arg == 1 ? true : arg == 0 ? false : !now;
                         SetWindowPos(h, new IntPtr(want ? -1 : -2), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         bool got = (GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
-                        if (got != want) return Err("Windows didn't allow that right now. Click Lookout's window first so it's in front, then try again.");
+                        if (got != want) return Err("Windows didn't allow that right now. Click Slopremover's window first so it's in front, then try again.");
                         return "{\"ok\":true,\"topmost\":" + B(want) + "}";
                     }
                 case "opacity": return Ok(Opacity(h, arg));
